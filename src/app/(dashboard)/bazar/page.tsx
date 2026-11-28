@@ -1,0 +1,424 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Check, Plus, Trash2 } from "lucide-react";
+import { toast } from "sonner";
+import { api, errMsg } from "@/lib/client-api";
+import { isStaffRole, useMe, useMembers } from "@/hooks/use-me";
+import { thisMonthLocal } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Card, CardBody, CardHeader } from "@/components/ui/card";
+import { Field, Input, Select, Textarea } from "@/components/ui/form";
+import { Badge, Empty, ErrorState, PageHeader, PageSkeleton, Pager, Table, Td, Th } from "@/components/ui/misc";
+import { ConfirmDialog, Modal } from "@/components/ui/dialog";
+import { Money, MonthPicker, parseBdtToPoisha } from "@/components/shared/format";
+import { UNITS, UNIT_LABELS } from "@/constants/bazar";
+import { formatQty, itemTotal, parseQty } from "@/lib/domain/bazar";
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+type Any = any;
+type Tab = "mine" | "history" | "create" | "catalog";
+
+const STATUS_TONE: Record<string, "green" | "yellow" | "red" | "blue" | "gray"> = { completed: "green", partial: "yellow", not_purchased: "red", extra: "blue", pending: "gray" };
+const STATUS_LABEL: Record<string, string> = { completed: "Completed", partial: "Partially completed", not_purchased: "Not purchased", extra: "Extra purchased", pending: "Pending" };
+
+export default function BazarPage() {
+  const me = useMe();
+  const staff = isStaffRole(me.data?.user.role);
+  const [tab, setTab] = useState<Tab>("mine");
+  const tabs: [Tab, string][] = [["mine", "My assignments"], ["history", "Bazar history"], ...(staff ? ([["create", "New list"], ["catalog", "Item catalog"]] as [Tab, string][]) : [])];
+  return (
+    <>
+      <PageHeader title="Bazar" subtitle="Shopping lists, assignments, purchases and expenses." />
+      <div className="mb-3 flex gap-2 overflow-x-auto" role="tablist">
+        {tabs.map(([k, l]) => (
+          <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)} className={`whitespace-nowrap rounded-full px-4 py-1.5 text-sm font-medium ${tab === k ? "bg-primary text-white" : "border border-border bg-surface"}`}>{l}</button>
+        ))}
+      </div>
+      {tab === "mine" && <Mine />}
+      {tab === "history" && <History staff={staff} />}
+      {tab === "create" && staff && <CreateList onDone={() => setTab("history")} />}
+      {tab === "catalog" && staff && <Catalog />}
+    </>
+  );
+}
+
+/* ------------------------------ my assignments + purchase entry ------------------------------ */
+
+interface EntryState { qty: string; price: string; total: string; unavailable: boolean; notes: string }
+
+function Mine() {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["assignments"], queryFn: () => api<Any[]>("/api/bazar/assignments") });
+  const [active, setActive] = useState<Any | null>(null);
+  const [entries, setEntries] = useState<Record<string, EntryState>>({});
+  const [extras, setExtras] = useState<{ name: string; unit: string; qty: string; total: string }[]>([]);
+
+  const submit = useMutation({
+    mutationFn: (b: unknown) => api<Any>("/api/bazar/purchases", { method: "POST", body: b }),
+    onSuccess: (r) => {
+      toast.success(r.listComplete ? "Submitted — waiting for Manager approval" : "Purchase submitted");
+      setActive(null);
+      void qc.invalidateQueries({ queryKey: ["assignments"] });
+      void qc.invalidateQueries({ queryKey: ["bazar-lists"] });
+      void qc.invalidateQueries({ queryKey: ["dashboard"] });
+    },
+    onError: (e) => toast.error(errMsg(e)),
+  });
+
+  function open(a: Any) {
+    setActive(a);
+    setExtras([]);
+    setEntries(Object.fromEntries(a.items.map((i: Any) => [i.itemId, { qty: String(i.requiredQtyMilli / 1000), price: "", total: "", unavailable: false, notes: "" }])));
+  }
+
+  function send() {
+    const out: Any[] = [];
+    for (const i of active.items) {
+      const e = entries[i.itemId];
+      if (e.unavailable) { out.push({ itemId: i.itemId, purchasedQtyMilli: 0, unavailable: true, notes: e.notes || undefined }); continue; }
+      const qty = parseQty(e.qty || "0");
+      if (qty == null) return toast.error(`Invalid quantity for ${i.name} (max 3 decimals)`);
+      const row: Any = { itemId: i.itemId, purchasedQtyMilli: qty, notes: e.notes || undefined };
+      if (qty > 0) {
+        if (e.price.trim()) { const p = parseBdtToPoisha(e.price); if (p == null) return toast.error(`Invalid unit price for ${i.name}`); row.unitPricePoisha = p; }
+        else if (e.total.trim()) { const t = parseBdtToPoisha(e.total); if (t == null) return toast.error(`Invalid total for ${i.name}`); row.totalPoisha = t; }
+        else return toast.error(`Enter a unit price or total for ${i.name}`);
+      }
+      out.push(row);
+    }
+    for (const x of extras) {
+      if (!x.name.trim()) continue;
+      const qty = parseQty(x.qty || "0");
+      const t = parseBdtToPoisha(x.total || "0");
+      if (qty == null || t == null) return toast.error(`Invalid values for extra item ${x.name}`);
+      out.push({ extraName: x.name.trim(), unit: x.unit, purchasedQtyMilli: qty, totalPoisha: t });
+    }
+    submit.mutate({ assignmentId: active.assignmentId, entries: out });
+  }
+
+  const grand = useMemo(() => {
+    if (!active) return 0;
+    let s = 0;
+    for (const i of active.items) {
+      const e = entries[i.itemId];
+      if (!e || e.unavailable) continue;
+      const qty = parseQty(e.qty || "0") ?? 0;
+      const p = e.price.trim() ? parseBdtToPoisha(e.price) : null;
+      const t = e.total.trim() ? parseBdtToPoisha(e.total) : null;
+      s += p != null ? itemTotal(qty, p) : t ?? 0;
+    }
+    for (const x of extras) s += parseBdtToPoisha(x.total || "0") ?? 0;
+    return s;
+  }, [active, entries, extras]);
+
+  if (q.isLoading) return <PageSkeleton />;
+  if (q.isError) return <ErrorState message={errMsg(q.error)} onRetry={() => q.refetch()} />;
+  if (!q.data?.length) return <Card><Empty title="No assignments" hint="When the Manager assigns you a shopping task it appears here." /></Card>;
+
+  return (
+    <>
+      <div className="grid gap-3 md:grid-cols-2">
+        {q.data.map((a) => (
+          <Card key={a.assignmentId}>
+            <CardHeader title={a.shoppingDate} action={<Badge tone={a.status === "pending" ? "orange" : "green"}>{a.status}</Badge>} />
+            <CardBody>
+              {a.instructions && <p className="mb-2 rounded-xl bg-primary-soft p-2 text-xs">{a.instructions}</p>}
+              <ul className="space-y-1 text-sm">{a.items.map((i: Any) => <li key={i.itemId} className="flex justify-between"><span>{i.name}</span><span className="text-muted">{formatQty(i.requiredQtyMilli)} {i.unit}</span></li>)}</ul>
+              {a.status === "pending" && a.listStatus !== "approved" && <Button className="mt-3 w-full" onClick={() => open(a)}>Enter purchase</Button>}
+            </CardBody>
+          </Card>
+        ))}
+      </div>
+
+      <Modal open={!!active} onOpenChange={(o) => !o && setActive(null)} title={`Purchase entry — ${active?.shoppingDate ?? ""}`} description="Required quantities stay unchanged. Submission is final.">
+        {active && (
+          <div className="space-y-3">
+            {active.items.map((i: Any) => {
+              const e = entries[i.itemId];
+              if (!e) return null;
+              const got = parseQty(e.qty || "0") ?? 0;
+              const diff = got - i.requiredQtyMilli;
+              return (
+                <div key={i.itemId} className="rounded-xl border border-border p-3">
+                  <div className="flex items-center justify-between text-sm font-semibold">
+                    <span>{i.name}</span>
+                    <span className="text-xs font-normal text-muted">Required {formatQty(i.requiredQtyMilli)} {i.unit}</span>
+                  </div>
+                  <label className="mt-1 flex items-center gap-2 text-xs"><input type="checkbox" checked={e.unavailable} onChange={(ev) => setEntries((s) => ({ ...s, [i.itemId]: { ...e, unavailable: ev.target.checked } }))} /> Unavailable / not bought</label>
+                  {!e.unavailable && (
+                    <>
+                      <div className="mt-2 grid grid-cols-3 gap-2">
+                        <Field label={`Bought (${i.unit})`}><Input inputMode="decimal" value={e.qty} onChange={(ev) => setEntries((s) => ({ ...s, [i.itemId]: { ...e, qty: ev.target.value } }))} /></Field>
+                        <Field label={`Price / ${i.unit} (৳)`}><Input inputMode="decimal" value={e.price} onChange={(ev) => setEntries((s) => ({ ...s, [i.itemId]: { ...e, price: ev.target.value, total: "" } }))} /></Field>
+                        <Field label="or Total (৳)"><Input inputMode="decimal" value={e.total} disabled={!!e.price.trim()} onChange={(ev) => setEntries((s) => ({ ...s, [i.itemId]: { ...e, total: ev.target.value } }))} /></Field>
+                      </div>
+                      <p className={`mt-1 text-xs ${diff < 0 ? "text-danger" : diff > 0 ? "text-blue-600" : "text-success"}`}>{diff === 0 ? "Matches required quantity" : diff < 0 ? `${formatQty(-diff)} ${i.unit} short` : `${formatQty(diff)} ${i.unit} extra`}</p>
+                    </>
+                  )}
+                  <Input className="mt-2" placeholder="Notes (optional)" value={e.notes} maxLength={200} onChange={(ev) => setEntries((s) => ({ ...s, [i.itemId]: { ...e, notes: ev.target.value } }))} />
+                </div>
+              );
+            })}
+            <div>
+              <div className="mb-1 flex items-center justify-between"><span className="text-sm font-semibold">Additional items</span><Button size="sm" variant="outline" onClick={() => setExtras((x) => [...x, { name: "", unit: "piece", qty: "", total: "" }])}><Plus className="h-3 w-3" /> Add</Button></div>
+              {extras.map((x, idx) => (
+                <div key={idx} className="mb-2 grid grid-cols-[1fr_5rem_4.5rem_5rem_auto] gap-1">
+                  <Input placeholder="Name" aria-label="Extra item name" value={x.name} onChange={(e) => setExtras((s) => s.map((y, j) => j === idx ? { ...y, name: e.target.value } : y))} />
+                  <Select aria-label="Unit" value={x.unit} onChange={(e) => setExtras((s) => s.map((y, j) => j === idx ? { ...y, unit: e.target.value } : y))}>{UNITS.map((u) => <option key={u}>{u}</option>)}</Select>
+                  <Input placeholder="Qty" aria-label="Qty" inputMode="decimal" value={x.qty} onChange={(e) => setExtras((s) => s.map((y, j) => j === idx ? { ...y, qty: e.target.value } : y))} />
+                  <Input placeholder="৳ total" aria-label="Total" inputMode="decimal" value={x.total} onChange={(e) => setExtras((s) => s.map((y, j) => j === idx ? { ...y, total: e.target.value } : y))} />
+                  <Button size="icon" variant="ghost" aria-label="Remove" onClick={() => setExtras((s) => s.filter((_, j) => j !== idx))}><Trash2 className="h-4 w-4" /></Button>
+                </div>
+              ))}
+            </div>
+            <p className="text-sm">Total cost: <strong><Money poisha={grand} /></strong></p>
+            <p className="text-xs text-muted">Receipt upload is not enabled; note any receipt number in the item notes.</p>
+            <Button className="w-full" loading={submit.isPending} onClick={send}><Check className="h-4 w-4" /> Submit purchase</Button>
+          </div>
+        )}
+      </Modal>
+    </>
+  );
+}
+
+/* ------------------------------ history / approval ------------------------------ */
+
+function History({ staff }: { staff: boolean }) {
+  const qc = useQueryClient();
+  const members = useMembers();
+  const cats = useQuery({ queryKey: ["bazar-cats"], queryFn: () => api<Any[]>("/api/bazar/categories") });
+  const [month, setMonth] = useState(thisMonthLocal());
+  const [memberUid, setMemberUid] = useState("");
+  const [category, setCategory] = useState("");
+  const [status, setStatus] = useState("");
+  const [search, setSearch] = useState("");
+  const [sort, setSort] = useState("date_desc");
+  const [page, setPage] = useState(1);
+  const [approve, setApprove] = useState<string | null>(null);
+  const qs = new URLSearchParams({ month, page: String(page), limit: "10", sort });
+  if (memberUid) qs.set("memberUid", memberUid);
+  if (category) qs.set("category", category);
+  if (status) qs.set("status", status);
+  if (search.trim()) qs.set("q", search.trim());
+  const q = useQuery({ queryKey: ["bazar-lists", qs.toString()], queryFn: () => api<Any>(`/api/bazar/lists?${qs}`) });
+  const act = useMutation({
+    mutationFn: (b: unknown) => api("/api/bazar/lists", { method: "PATCH", body: b }),
+    onSuccess: () => { toast.success("Done"); setApprove(null); void qc.invalidateQueries(); },
+    onError: (e) => toast.error(errMsg(e)),
+  });
+  return (
+    <>
+      <div className="mb-3 grid gap-2 sm:grid-cols-3 lg:grid-cols-6">
+        <MonthPicker value={month} onChange={(m) => { setMonth(m); setPage(1); }} />
+        <Select aria-label="Member" value={memberUid} onChange={(e) => { setMemberUid(e.target.value); setPage(1); }}><option value="">All members</option>{members.data?.map((m) => <option key={m.uid} value={m.uid}>{m.name}</option>)}</Select>
+        <Select aria-label="Category" value={category} onChange={(e) => { setCategory(e.target.value); setPage(1); }}><option value="">All categories</option>{cats.data?.map((c) => <option key={c.slug} value={c.slug}>{c.name}</option>)}</Select>
+        <Select aria-label="Status" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}><option value="">Any status</option>{["published", "submitted", "approved", ...(staff ? ["draft"] : [])].map((s) => <option key={s}>{s}</option>)}</Select>
+        <Input placeholder="Search item…" aria-label="Search" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
+        <Select aria-label="Sort" value={sort} onChange={(e) => setSort(e.target.value)}><option value="date_desc">Newest first</option><option value="date_asc">Oldest first</option></Select>
+      </div>
+      {q.isLoading ? <PageSkeleton /> : q.isError ? <ErrorState message={errMsg(q.error)} onRetry={() => q.refetch()} /> : !q.data.items.length ? <Card><Empty title="No bazar records" hint="Try a different month or filter." /></Card> : (
+        <div className="space-y-3">
+          {(q.data.items as Any[]).map((l) => (
+            <Card key={l._id}>
+              <CardHeader title={`Shopping ${l.shoppingDate}`} action={<Badge tone={l.status === "approved" ? "green" : l.status === "submitted" ? "yellow" : l.status === "draft" ? "gray" : "orange"}>{l.status}</Badge>} />
+              <CardBody>
+                <p className="mb-2 text-xs text-muted">Assigned: {l.assignees.map((a: Any) => `${a.memberName} (${a.status})`).join(", ") || "—"}</p>
+                <Table>
+                  <thead><tr><Th>Item</Th><Th className="text-right">Required</Th><Th className="text-right">Purchased</Th><Th className="text-right">Difference</Th><Th>Status</Th></tr></thead>
+                  <tbody>
+                    {(l.comparison as Any[]).map((c) => (
+                      <tr key={c.itemId}>
+                        <Td>{c.name}{c.extra && <Badge tone="blue" className="ml-1">extra</Badge>}</Td>
+                        <Td className="text-right">{c.extra ? "—" : `${formatQty(c.requiredQtyMilli)} ${c.unit}`}</Td>
+                        <Td className="text-right">{c.status === "pending" ? "—" : `${formatQty(c.purchasedQtyMilli)} ${c.unit}`}</Td>
+                        <Td className={`text-right ${c.differenceMilli < 0 && c.status !== "pending" ? "text-danger" : ""}`}>{c.status === "pending" ? "—" : `${c.differenceMilli > 0 ? "+" : ""}${formatQty(c.differenceMilli)}`}</Td>
+                        <Td><Badge tone={STATUS_TONE[c.status]}>{STATUS_LABEL[c.status]}</Badge></Td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </Table>
+                {l.purchases.length > 0 && (
+                  <details className="mt-3 text-sm">
+                    <summary className="cursor-pointer font-medium text-primary">Prices & notes</summary>
+                    <Table className="mt-2">
+                      <thead><tr><Th>Item</Th><Th>Buyer</Th><Th className="text-right">Unit price</Th><Th className="text-right">Total</Th><Th>Notes</Th></tr></thead>
+                      <tbody>{(l.purchases as Any[]).map((p) => <tr key={p._id}><Td>{p.name}</Td><Td className="text-xs">{l.assignees.find((a: Any) => a.memberUid === p.buyerUid)?.memberName ?? "—"}</Td><Td className="text-right">{p.unitPricePoisha == null ? "—" : <Money poisha={p.unitPricePoisha} />}</Td><Td className="text-right"><Money poisha={p.totalPoisha} /></Td><Td>{p.notes ?? "—"}</Td></tr>)}</tbody>
+                    </Table>
+                  </details>
+                )}
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm">Total expense: <strong>{l.totalPoisha == null ? "—" : <Money poisha={l.totalPoisha} />}</strong></p>
+                  {staff && l.status === "draft" && <Button size="sm" loading={act.isPending} onClick={() => act.mutate({ id: l._id, action: "publish" })}>Publish</Button>}
+                  {staff && l.status === "submitted" && <Button size="sm" onClick={() => setApprove(l._id)}>Review & approve</Button>}
+                </div>
+              </CardBody>
+            </Card>
+          ))}
+          <Pager page={page} total={q.data.total} limit={10} onPage={setPage} />
+        </div>
+      )}
+      <ConfirmDialog open={!!approve} onOpenChange={(o) => !o && setApprove(null)} title="Approve this bazar?" description="The total is posted once to the mess fund as an expense. This cannot be undone." confirmLabel="Approve" loading={act.isPending} onConfirm={() => act.mutate({ id: approve, action: "approve" })} />
+    </>
+  );
+}
+
+/* ------------------------------ create list ------------------------------ */
+
+function CreateList({ onDone }: { onDone: () => void }) {
+  const qc = useQueryClient();
+  const members = useMembers();
+  const cats = useQuery({ queryKey: ["bazar-cats"], queryFn: () => api<Any[]>("/api/bazar/categories") });
+  const [category, setCategory] = useState("");
+  const [q, setQ] = useState("");
+  const items = useQuery({ queryKey: ["bazar-items", category, q], queryFn: () => api<Any[]>(`/api/bazar/items?${new URLSearchParams({ ...(category ? { category } : {}), ...(q.trim() ? { q: q.trim() } : {}) })}`) });
+  const [date, setDate] = useState(new Date().toLocaleDateString("en-CA"));
+  const [sel, setSel] = useState<Record<string, { name: string; unit: string; qty: string; assignee: string }>>({});
+  const [instructions, setInstructions] = useState("");
+  const [bulkAssignee, setBulkAssignee] = useState("");
+
+  const create = useMutation({
+    mutationFn: (b: unknown) => api("/api/bazar/lists", { method: "POST", body: b }),
+    onSuccess: () => { toast.success("Bazar list saved"); setSel({}); void qc.invalidateQueries(); onDone(); },
+    onError: (e) => toast.error(errMsg(e)),
+  });
+
+  const ids = Object.keys(sel);
+  function go(publish: boolean) {
+    if (ids.length === 0) return toast.error("Select at least one item");
+    const itemsOut: Any[] = [];
+    const byMember = new Map<string, string[]>();
+    for (const id of ids) {
+      const s = sel[id];
+      const qty = parseQty(s.qty);
+      if (qty == null || qty <= 0) return toast.error(`Enter a valid quantity for ${s.name}`);
+      itemsOut.push({ itemId: id, requiredQtyMilli: qty, unit: s.unit });
+      if (s.assignee) byMember.set(s.assignee, [...(byMember.get(s.assignee) ?? []), id]);
+      else if (publish) return toast.error(`Assign ${s.name} to a member before publishing`);
+    }
+    create.mutate({ shoppingDate: date, items: itemsOut, assignments: [...byMember].map(([memberUid, itemIds]) => ({ memberUid, itemIds })), instructions: instructions || undefined, publish });
+  }
+
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <Card>
+        <CardHeader title="1. Pick items" />
+        <CardBody>
+          <div className="mb-3 grid grid-cols-2 gap-2">
+            <Select aria-label="Category" value={category} onChange={(e) => setCategory(e.target.value)}><option value="">All categories</option>{cats.data?.map((c) => <option key={c.slug} value={c.slug}>{c.name}</option>)}</Select>
+            <Input placeholder="Search…" aria-label="Search items" value={q} onChange={(e) => setQ(e.target.value)} />
+          </div>
+          {items.isLoading ? <PageSkeleton /> : !items.data?.length ? <Empty title="No items" /> : (
+            <ul className="max-h-[28rem] divide-y divide-border overflow-y-auto">
+              {items.data.map((it) => {
+                const on = !!sel[it._id];
+                return (
+                  <li key={it._id}>
+                    <label className="flex cursor-pointer items-center gap-3 py-2 text-sm">
+                      <input type="checkbox" checked={on} onChange={(e) => setSel((s) => { const n = { ...s }; if (e.target.checked) n[it._id] = { name: it.name, unit: it.defaultUnit, qty: "", assignee: bulkAssignee }; else delete n[it._id]; return n; })} />
+                      <span className="flex-1">{it.name} {it.nameBn && <span className="text-xs text-muted">{it.nameBn}</span>}</span>
+                      <span className="text-xs text-muted">{UNIT_LABELS[it.defaultUnit] ?? it.defaultUnit}</span>
+                    </label>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </CardBody>
+      </Card>
+      <Card>
+        <CardHeader title={`2. Quantities & assignment (${ids.length})`} />
+        <CardBody className="space-y-3">
+          <div className="grid grid-cols-2 gap-2">
+            <Field label="Shopping date"><Input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></Field>
+            <Field label="Assign all selected to">
+              <Select value={bulkAssignee} onChange={(e) => { setBulkAssignee(e.target.value); setSel((s) => Object.fromEntries(Object.entries(s).map(([k, v]) => [k, { ...v, assignee: e.target.value }]))); }}>
+                <option value="">— choose —</option>{members.data?.filter((m) => m.status === "active").map((m) => <option key={m.uid} value={m.uid}>{m.name}</option>)}
+              </Select>
+            </Field>
+          </div>
+          {ids.length === 0 ? <Empty title="Nothing selected" hint="Tick items on the left." /> : (
+            <ul className="space-y-2">
+              {ids.map((id) => (
+                <li key={id} className="grid grid-cols-[1fr_5rem_5rem] gap-2 sm:grid-cols-[1fr_5rem_6rem_9rem]">
+                  <span className="self-center text-sm font-medium">{sel[id].name}</span>
+                  <Input aria-label={`Quantity ${sel[id].name}`} placeholder="Qty" inputMode="decimal" value={sel[id].qty} onChange={(e) => setSel((s) => ({ ...s, [id]: { ...s[id], qty: e.target.value } }))} />
+                  <Select aria-label="Unit" value={sel[id].unit} onChange={(e) => setSel((s) => ({ ...s, [id]: { ...s[id], unit: e.target.value } }))}>{UNITS.map((u) => <option key={u}>{u}</option>)}</Select>
+                  <Select aria-label={`Assignee ${sel[id].name}`} className="col-span-3 sm:col-span-1" value={sel[id].assignee} onChange={(e) => setSel((s) => ({ ...s, [id]: { ...s[id], assignee: e.target.value } }))}>
+                    <option value="">Unassigned</option>{members.data?.filter((m) => m.status === "active").map((m) => <option key={m.uid} value={m.uid}>{m.name}</option>)}
+                  </Select>
+                </li>
+              ))}
+            </ul>
+          )}
+          <Field label="Instructions"><Textarea value={instructions} onChange={(e) => setInstructions(e.target.value)} maxLength={500} /></Field>
+          <div className="flex gap-2">
+            <Button className="flex-1" loading={create.isPending} onClick={() => go(true)}>Publish & notify</Button>
+            <Button variant="outline" disabled={create.isPending} onClick={() => go(false)}>Save draft</Button>
+          </div>
+        </CardBody>
+      </Card>
+    </div>
+  );
+}
+
+/* ------------------------------ catalog management ------------------------------ */
+
+function Catalog() {
+  const qc = useQueryClient();
+  const cats = useQuery({ queryKey: ["bazar-cats"], queryFn: () => api<Any[]>("/api/bazar/categories") });
+  const [category, setCategory] = useState("");
+  const items = useQuery({ queryKey: ["bazar-items-all", category], queryFn: () => api<Any[]>(`/api/bazar/items?all=1${category ? `&category=${category}` : ""}`) });
+  const [f, setF] = useState({ name: "", nameBn: "", categorySlug: "vegetables", defaultUnit: "kg" });
+  const [newCat, setNewCat] = useState("");
+  const [del, setDel] = useState<Any | null>(null);
+  const done = () => { void qc.invalidateQueries({ queryKey: ["bazar-items-all"] }); void qc.invalidateQueries({ queryKey: ["bazar-items"] }); void qc.invalidateQueries({ queryKey: ["bazar-cats"] }); };
+  const add = useMutation({ mutationFn: () => api("/api/bazar/items", { method: "POST", body: { ...f, nameBn: f.nameBn || undefined } }), onSuccess: () => { toast.success("Item added"); setF({ ...f, name: "", nameBn: "" }); done(); }, onError: (e) => toast.error(errMsg(e)) });
+  const patch = useMutation({ mutationFn: (v: { id: string; body: unknown }) => api(`/api/bazar/items/${v.id}`, { method: "PATCH", body: v.body }), onSuccess: done, onError: (e) => toast.error(errMsg(e)) });
+  const remove = useMutation({ mutationFn: (id: string) => api<Any>(`/api/bazar/items/${id}`, { method: "DELETE" }), onSuccess: () => { toast.success("Removed"); setDel(null); done(); }, onError: (e) => toast.error(errMsg(e)) });
+  const addCat = useMutation({ mutationFn: () => api("/api/bazar/categories", { method: "POST", body: { name: newCat.trim() } }), onSuccess: () => { toast.success("Category created"); setNewCat(""); done(); }, onError: (e) => toast.error(errMsg(e)) });
+
+  return (
+    <div className="grid gap-4 lg:grid-cols-3">
+      <div className="space-y-4">
+        <Card>
+          <CardHeader title="Add item" />
+          <CardBody className="space-y-3">
+            <Field label="Name"><Input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} maxLength={60} /></Field>
+            <Field label="Bangla name (optional)"><Input value={f.nameBn} onChange={(e) => setF({ ...f, nameBn: e.target.value })} maxLength={60} /></Field>
+            <Field label="Category"><Select value={f.categorySlug} onChange={(e) => setF({ ...f, categorySlug: e.target.value })}>{cats.data?.map((c) => <option key={c.slug} value={c.slug}>{c.name}</option>)}</Select></Field>
+            <Field label="Default unit"><Select value={f.defaultUnit} onChange={(e) => setF({ ...f, defaultUnit: e.target.value })}>{UNITS.map((u) => <option key={u} value={u}>{UNIT_LABELS[u] ?? u}</option>)}</Select></Field>
+            <Button className="w-full" loading={add.isPending} disabled={!f.name.trim()} onClick={() => add.mutate()}>Add item</Button>
+          </CardBody>
+        </Card>
+        <Card>
+          <CardHeader title="Custom category" />
+          <CardBody className="flex gap-2"><Input aria-label="Category name" value={newCat} onChange={(e) => setNewCat(e.target.value)} maxLength={40} /><Button loading={addCat.isPending} disabled={newCat.trim().length < 2} onClick={() => addCat.mutate()}>Add</Button></CardBody>
+        </Card>
+      </div>
+      <Card className="lg:col-span-2">
+        <CardHeader title="Catalog" action={<Select aria-label="Filter category" value={category} onChange={(e) => setCategory(e.target.value)} className="w-44"><option value="">All</option>{cats.data?.map((c) => <option key={c.slug} value={c.slug}>{c.name}</option>)}</Select>} />
+        <CardBody>
+          {items.isLoading ? <PageSkeleton /> : (
+            <Table>
+              <thead><tr><Th>Item</Th><Th>Category</Th><Th>Default unit</Th><Th>Active</Th><Th /></tr></thead>
+              <tbody>
+                {(items.data ?? []).map((i) => (
+                  <tr key={i._id}>
+                    <Td>{i.name}</Td>
+                    <Td className="text-xs">{cats.data?.find((c) => c.slug === i.categorySlug)?.name ?? i.categorySlug}</Td>
+                    <Td><Select aria-label={`Unit for ${i.name}`} className="w-28" value={i.defaultUnit} onChange={(e) => patch.mutate({ id: i._id, body: { defaultUnit: e.target.value } })}>{UNITS.map((u) => <option key={u}>{u}</option>)}</Select></Td>
+                    <Td><input type="checkbox" aria-label={`Active ${i.name}`} checked={i.active} onChange={(e) => patch.mutate({ id: i._id, body: { active: e.target.checked } })} /></Td>
+                    <Td><Button size="sm" variant="ghost" aria-label={`Delete ${i.name}`} onClick={() => setDel(i)}><Trash2 className="h-4 w-4" /></Button></Td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
+          )}
+        </CardBody>
+      </Card>
+      <ConfirmDialog open={!!del} onOpenChange={(o) => !o && setDel(null)} danger title={`Delete ${del?.name ?? ""}?`} description="Unused items are deleted. Items already used in past lists are archived so history stays intact." confirmLabel="Delete" loading={remove.isPending} onConfirm={() => remove.mutate(del._id)} />
+    </div>
+  );
+}
