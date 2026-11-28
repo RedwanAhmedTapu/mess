@@ -1,0 +1,114 @@
+# Mess Management System
+
+Next.js 15 (App Router, TypeScript strict) · MongoDB Atlas · Firebase Auth · Resend · ExcelJS · Tailwind · Vercel.
+
+Meals ON/OFF with cutoff, configurable meal points, monthly meal sheet + Excel, meal rates, member payments and balances, shared mess fund, expenses, bazar (catalog → list → assignment → purchase → approval), audit log, notifications (in-app + email), storage monitor, English/Bangla.
+
+---
+
+## 1. Credentials you need (all free tier)
+
+| # | Service | What you create | Env variables |
+|---|---|---|---|
+| 1 | **MongoDB Atlas** (M0 free) | Cluster + database user + network access | `MONGODB_URI`, `MONGODB_DB_NAME` |
+| 2 | **Firebase** (Spark/free) | Project + Web app + Service account | `NEXT_PUBLIC_FIREBASE_*`, `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` |
+| 3 | **Google OAuth client** (for One Tap) | Web client ID (already created by Firebase Google sign-in) | `NEXT_PUBLIC_GOOGLE_CLIENT_ID` |
+| 4 | **Resend** (free) | API key (+ verified domain) | `RESEND_API_KEY`, `EMAIL_FROM` |
+| 5 | Your own values | Root admin + cron secret | `ROOT_ADMIN_UID`, `CRON_SECRET` |
+
+### 1.1 MongoDB Atlas
+1. Create a free **M0** cluster at https://cloud.mongodb.com.
+2. *Database Access* → add a user with **readWrite on one database only** (not "Atlas admin"). Use a long random password.
+3. *Network Access* → for local development add **your current IP**.
+   For Vercel Hobby, functions have **no fixed outbound IP**, so Atlas must allow `0.0.0.0/0`. Risk assessment: the cluster is protected only by the DB user's password + TLS. Mitigate by using a strong unique password, a least-privilege user, never reusing it, and rotating it if leaked. If you later move to Vercel Pro/Secure Compute or Atlas Private Link, restrict the IP list.
+4. *Connect → Drivers* → copy the `mongodb+srv://…` string into `MONGODB_URI`. URL-encode special characters in the password.
+5. `MONGODB_DB_NAME=mess_management` (any name). M0 is a replica set, so the multi-document transactions this app uses work.
+
+### 1.2 Firebase
+1. https://console.firebase.google.com → **Add project**.
+2. *Authentication → Sign-in method* → enable **Google** and **Email/Password**.
+3. *Authentication → Settings → Authorized domains* → add `localhost` (present by default) and your Vercel domain (e.g. `your-app.vercel.app`) and any custom domain.
+4. *Project settings → General → Your apps → Web app (`</>`)* → copy `apiKey`, `authDomain`, `projectId`, `appId` into the four `NEXT_PUBLIC_FIREBASE_*` variables.
+5. *Project settings → Service accounts → Generate new private key* → from the JSON:
+   - `project_id` → `FIREBASE_PROJECT_ID`
+   - `client_email` → `FIREBASE_CLIENT_EMAIL`
+   - `private_key` → `FIREBASE_PRIVATE_KEY` (keep the quotes and the `\n` sequences exactly)
+   **Never commit this file or expose it to the browser.**
+
+### 1.3 Google One Tap client ID
+*Authentication → Sign-in method → Google → Web SDK configuration → Web client ID* → `NEXT_PUBLIC_GOOGLE_CLIENT_ID`.
+Then in https://console.cloud.google.com → *APIs & Services → Credentials* → open that **Web client** → add **Authorized JavaScript origins**: `http://localhost:3000` and your production URL. If One Tap is blocked/unavailable, the **Continue with Google** button is the fallback.
+
+### 1.4 Resend
+1. https://resend.com → create an API key → `RESEND_API_KEY`.
+2. Without a verified domain, Resend only delivers to **your own account email**. To email all members, verify a domain (*Domains → Add domain*, add the DNS records) and set `EMAIL_FROM="Mess Manager <noreply@yourdomain.com>"`.
+3. If email isn't configured or fails, the in-app notification is still saved and the email is retried (Reports → "Retry failed emails", plus a daily cron).
+
+### 1.5 Root Admin and cron secret
+- `ROOT_ADMIN_UID` = the **Firebase UID** of the permanent Root Admin account (see first-run below).
+- `ROOT_ADMIN_EMAIL` (optional) = extra check: the root UID only counts as Root if the email also matches.
+- `CRON_SECRET` = any long random string (`openssl rand -hex 32`). Vercel sends it as `Authorization: Bearer …` to the daily cron.
+
+---
+
+## 2. Run locally
+
+```bash
+npm install
+cp .env.example .env.local        # fill in the values from section 1
+```
+
+**Root Admin bootstrap (chicken-and-egg):** the UID exists only after the first sign-in.
+1. Put a placeholder in `.env.local`: `ROOT_ADMIN_UID=pending`.
+2. `npm run setup:root` (creates indexes + settings document), optionally `npm run seed:bazar` (the catalog is also seeded automatically on first use).
+3. `npm run dev` → open http://localhost:3000 → **Continue with Google** using the account that should be Root Admin.
+4. Firebase Console → *Authentication → Users* → copy that user's **User UID**.
+5. Set `ROOT_ADMIN_UID=<that uid>` (and optionally `ROOT_ADMIN_EMAIL`), restart `npm run dev`. That account now has Root access.
+6. In **Settings → Manager**, appoint a Manager. Members register themselves via **Create account** (email + verification link) or Google.
+
+Useful commands:
+
+```bash
+npm run typecheck     # tsc strict
+npm run lint
+npm test              # unit + security tests (vitest)
+npm run build && npm start
+npm run test:e2e      # Playwright (needs a running server; set E2E_BASE_URL)
+```
+
+---
+
+## 3. Deploy to Vercel (Hobby)
+
+1. Push to GitHub (`.env*` files are git-ignored).
+2. https://vercel.com → **Add New → Project** → import the repo (framework: Next.js, defaults are fine).
+3. *Settings → Environment Variables* → add **every** variable from `.env.example` (Production), including the real `ROOT_ADMIN_UID` and `NEXT_PUBLIC_APP_URL=https://your-app.vercel.app`.
+4. Deploy. `vercel.json` registers one daily cron (`/api/cron/notifications`, Hobby allows once per day).
+5. Add the Vercel domain to **Firebase authorized domains** and to the **Google OAuth authorized JavaScript origins** (section 1.2/1.3), and allow Atlas network access (section 1.1).
+6. Run `npm run setup:root` once locally against the production `MONGODB_URI` (or just open the app; indexes are created automatically on first request).
+
+### Backups
+Atlas M0 has no automated backups. Periodically run `mongodump --uri "$MONGODB_URI" --db mess_management` (MongoDB Database Tools), or export collections from Atlas. Finalized months also keep their own frozen summaries in `monthly_reports`.
+
+---
+
+## 4. How the important rules work
+
+- **Money** is stored as integer poisha; **meal points** as integer hundredths; **bazar quantities** as integer thousandths. No floating-point arithmetic for money.
+- **Meal charge** = Σ(day points × applicable rate), rounded half-up **once per member per month**.
+- **Balance** = deposits + refunds + adjustments − other dues − meal charges. Finalized months use frozen summaries; open months are a live estimate (the current month counts days up to today).
+- **Cutoff** (default: opens previous day 21:00, closes 06:00, `Asia/Dhaka`) is enforced on the server for every date in a bulk change. Outside the window members can only *request* an exception; the Manager can override with a mandatory reason. Finalized months are locked until reopened (reason + audit).
+- **Payments / expenses / fund** are append-only: corrections are reversals/voids, never edits. Every money-creating request carries a `clientRequestId`, so double-clicks never create duplicates.
+- **Bazar approval** posts exactly one fund transaction (unique `sourceKey`), so a bazar is never counted twice.
+- **Roles** are derived on the server (`ROOT_ADMIN_UID` env, or the manager stored in settings); nothing the browser sends can change a role.
+- **Audit log** is append-only (no update/delete code path); secrets are redacted.
+- **Notifications** are stored in the same transaction as the financial change; emails are sent after commit and retried on failure.
+
+## 5. Known limits
+
+- No receipt/logo file upload (no storage service is configured); a reference/URL can be stored instead.
+- The rate limiter is per serverless instance (best effort, no Redis by design).
+- Low-balance alerts fire after financial changes and in the daily cron, once per level per member per month.
+- Multi-document transactions require a replica set (Atlas M0 is one). A standalone local `mongod` will not work for payments, bazar and manager changes.
+#   m e s s  
+ 
