@@ -5,7 +5,7 @@ import { calcBalance, balanceLevel, type BalanceLevel } from "@/lib/domain/charg
 import { notify, flushEmails } from "@/services/notifications";
 import { todayInTz } from "@/lib/domain/cutoff";
 import { formatBdt } from "@/lib/domain/money";
-import type { LedgerDoc, MonthlySummaryDoc, UserDoc } from "@/models/types";
+import type { LedgerDoc, MonthlySummaryDoc, PurgedMonthDoc, UserDoc } from "@/models/types";
 
 export interface MemberBalance {
   uid: string;
@@ -48,7 +48,7 @@ export async function computeBalances(uids?: string[]): Promise<MemberBalance[]>
   if (users.length === 0) return [];
   const ids = users.map((u) => u.uid);
 
-  const [ledger, summaries] = await Promise.all([
+  const [ledger, summaries, purgedDocs] = await Promise.all([
     (await col<LedgerDoc>("member_account_ledger"))
       .aggregate<{ _id: { uid: string; bucket: string }; sum: number }>([
         { $match: { memberUid: { $in: ids } } },
@@ -56,7 +56,9 @@ export async function computeBalances(uids?: string[]): Promise<MemberBalance[]>
       ])
       .toArray(),
     (await col<MonthlySummaryDoc>("monthly_meal_summaries")).find({ memberUid: { $in: ids } }).toArray(),
+    (await col<PurgedMonthDoc>("purged_months")).find({}, { projection: { month: 1 } }).toArray(),
   ]);
+  const purgedSet = new Set(purgedDocs.map((p) => p.month));
   const parts = new Map<string, Record<string, number>>();
   for (const r of ledger) {
     const p = parts.get(r._id.uid) ?? {};
@@ -76,6 +78,7 @@ export async function computeBalances(uids?: string[]): Promise<MemberBalance[]>
   const charges = new Map<string, number>(ids.map((id) => [id, 0]));
 
   for (const month of monthsBetween(earliest, thisMonth)) {
+    if (purgedSet.has(month)) continue;
     const ctx = await loadMonthContext(month, settings);
     if (ctx.finalized) {
       for (const u of users) charges.set(u.uid, charges.get(u.uid)! + (finalizedCharge.get(u.uid)?.get(month) ?? 0));

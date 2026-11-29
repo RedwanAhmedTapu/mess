@@ -13,6 +13,7 @@ import { Input, Select, Field } from "@/components/ui/form";
 import { Badge, Empty, ErrorState, PageHeader, PageSkeleton, Pager } from "@/components/ui/misc";
 import { ConfirmDialog, Modal } from "@/components/ui/dialog";
 import { MonthPicker, Money, Pts, parseBdtToPoisha } from "@/components/shared/format";
+import { useI18n } from "@/lib/i18n";
 import { dayName } from "@/lib/domain/cutoff";
 import { formatPoints } from "@/lib/domain/points";
 
@@ -27,6 +28,8 @@ interface Sheet {
   month: string;
   days: string[];
   finalized: boolean;
+  purged?: boolean;
+  purgedAt?: string;
   ratePoisha: number | null;
   dateRates: Record<string, number>;
   rows: Row[];
@@ -42,6 +45,7 @@ interface Preview {
 const PAGE = 15;
 
 export default function MealSheetPage() {
+  const { tr } = useI18n();
   const me = useMe();
   const staff = isStaffRole(me.data?.user.role);
   const qc = useQueryClient();
@@ -140,60 +144,66 @@ export default function MealSheetPage() {
   return (
     <>
       <PageHeader
-        title="Monthly meal sheet"
-        subtitle={q.data ? (q.data.finalized ? "Finalized — figures are frozen" : "Provisional — updates as meals and rates change") : undefined}
+        title={tr("Monthly meal sheet", "মাসিক মিল শিট")}
+        subtitle={q.data ? (q.data.finalized ? tr("Finalized — figures are frozen", "চূড়ান্ত — হিসাব লক করা হয়েছে") : tr("Provisional — updates as meals and rates change", "অস্থায়ী — মিল ও রেট পরিবর্তনের সাথে আপডেট হয়")) : undefined}
         actions={
           <>
             <MonthPicker value={month} onChange={(m) => { setMonth(m); setPage(1); setDayF(""); }} />
             {staff && (
               <>
                 <Button variant="outline" onClick={exportXlsx} loading={exporting}>
-                  <Download className="h-4 w-4" /> Excel
+                  <Download className="h-4 w-4" /> {tr("Excel", "এক্সেল")}
                 </Button>
-                <Button variant="soft" onClick={() => setRateOpen(true)} disabled={q.data?.finalized}>Set rate</Button>
-                {q.data?.finalized ? <Button variant="outline" onClick={() => setConfirm("reopen")}>Reopen</Button> : <Button onClick={() => setConfirm("finalize")}>Finalize</Button>}
+                <Button variant="soft" onClick={() => setRateOpen(true)} disabled={q.data?.finalized || q.data?.purged}>{tr("Set rate", "রেট সেট করুন")}</Button>
+                {!q.data?.purged && (q.data?.finalized ? <Button variant="outline" onClick={() => setConfirm("reopen")}>{tr("Reopen", "পুনরায় খুলুন")}</Button> : <Button onClick={() => setConfirm("finalize")}>{tr("Finalize", "চূড়ান্ত করুন")}</Button>)}
               </>
             )}
           </>
         }
       />
       <div className="mb-3 grid gap-2 sm:grid-cols-4">
-        <Input placeholder="Search member…" aria-label="Search member" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
-        <Select aria-label="Meal filter" value={mealF} onChange={(e) => setMealF(e.target.value as typeof mealF)}>
-          <option value="all">All meals</option>
-          <option value="b">Breakfast only</option>
-          <option value="l">Lunch only</option>
-          <option value="d">Dinner only</option>
+        <Input placeholder={tr("Search member…", "সদস্য খুঁজুন…")} aria-label={tr("Search member", "সদস্য খুঁজুন")} value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
+        <Select aria-label={tr("Meal filter", "মিল ফিল্টার")} value={mealF} onChange={(e) => setMealF(e.target.value as typeof mealF)}>
+          <option value="all">{tr("All meals", "সব মিল")}</option>
+          <option value="b">{tr("Breakfast only", "শুধু সকালের নাস্তা")}</option>
+          <option value="l">{tr("Lunch only", "শুধু দুপুর")}</option>
+          <option value="d">{tr("Dinner only", "শুধু রাত")}</option>
         </Select>
-        <Select aria-label="Date filter" value={dayF} onChange={(e) => setDayF(e.target.value)}>
-          <option value="">All dates</option>
+        <Select aria-label={tr("Date filter", "তারিখ ফিল্টার")} value={dayF} onChange={(e) => setDayF(e.target.value)}>
+          <option value="">{tr("All dates", "সব তারিখ")}</option>
           {q.data?.days.map((d) => <option key={d} value={d}>{d}</option>)}
         </Select>
-        <Select aria-label="Sort" value={sort} onChange={(e) => setSort(e.target.value as typeof sort)}>
-          <option value="name">Sort: name</option>
-          <option value="points">Sort: points</option>
-          <option value="charge">Sort: charge</option>
+        <Select aria-label={tr("Sort", "সাজান")} value={sort} onChange={(e) => setSort(e.target.value as typeof sort)}>
+          <option value="name">{tr("Sort: name", "সাজান: নাম")}</option>
+          <option value="points">{tr("Sort: points", "সাজান: পয়েন্ট")}</option>
+          <option value="charge">{tr("Sort: charge", "সাজান: চার্জ")}</option>
         </Select>
       </div>
 
-      {q.isLoading ? <PageSkeleton /> : q.isError || !q.data ? <ErrorState message={errMsg(q.error)} onRetry={() => q.refetch()} /> : rows.length === 0 ? <Card><Empty title="No members found" /></Card> : (
+      {q.isLoading ? <PageSkeleton /> : q.isError || !q.data ? <ErrorState message={errMsg(q.error)} onRetry={() => q.refetch()} /> : rows.length === 0 ? <Card><Empty title={tr("No members found", "কোনো সদস্য পাওয়া যায়নি")} /></Card> : (
         <Card>
           <div className="mb-2 flex flex-wrap gap-4 px-4 pt-4 text-sm">
-            <span>Rate: <strong>{q.data.ratePoisha == null ? "Not set" : <Money poisha={q.data.ratePoisha} />}</strong></span>
-            <span>Total points: <strong><Pts h={q.data.totalPointsH} /></strong></span>
-            <span>Total charges: <strong><Money poisha={q.data.totalChargePoisha} /></strong></span>
-            {q.data.finalized && <Badge tone="green">Finalized</Badge>}
+            <span>{tr("Rate:", "রেট:")} <strong>{q.data.ratePoisha == null ? tr("Not set", "সেট হয়নি") : <Money poisha={q.data.ratePoisha} />}</strong></span>
+            <span>{tr("Total points:", "মোট পয়েন্ট:")} <strong><Pts h={q.data.totalPointsH} /></strong></span>
+            <span>{tr("Total charges:", "মোট চার্জ:")} <strong><Money poisha={q.data.totalChargePoisha} /></strong></span>
+            {q.data.finalized && <Badge tone="green">{tr("Finalized", "চূড়ান্ত")}</Badge>}
+            {q.data.purged && <Badge tone="yellow">{tr("Archived (details deleted)", "আর্কাইভ (বিস্তারিত মোছা হয়েছে)")}</Badge>}
           </div>
+          {q.data.purged && (
+            <div className="mx-4 mb-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+              {tr("Archived (details deleted): daily meal cells for this month were purged to save database space. Saved monthly member totals and charges are shown below.", "আর্কাইভ (বিস্তারিত মোছা হয়েছে): স্টোরেজ খালি করতে এই মাসের দৈনিক তথ্য মুছে ফেলা হয়েছে। সংরক্ষিত মাসিক পয়েন্ট ও চার্জ নিচে দেখানো হয়েছে।")}
+            </div>
+          )}
           <div className="overflow-x-auto px-2 pb-2">
             <table className="min-w-full border-collapse text-xs">
               <thead>
                 <tr>
-                  <th className="sticky left-0 z-10 min-w-32 bg-gray-50 px-2 py-2 text-left font-semibold">Member</th>
+                  <th className="sticky left-0 z-10 min-w-32 bg-gray-50 px-2 py-2 text-left font-semibold">{tr("Member", "সদস্য")}</th>
                   {days.map((d) => (
                     <th key={d} className="min-w-14 bg-gray-50 px-1 py-2 text-center font-semibold">{d.slice(8)}<br /><span className="font-normal text-muted">{dayName(d)}</span></th>
                   ))}
-                  <th className="bg-gray-50 px-2 py-2 text-right">Points</th>
-                  <th className="bg-gray-50 px-2 py-2 text-right">Charge</th>
+                  <th className="bg-gray-50 px-2 py-2 text-right">{tr("Points", "পয়েন্ট")}</th>
+                  <th className="bg-gray-50 px-2 py-2 text-right">{tr("Charge", "চার্জ")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -222,10 +232,10 @@ export default function MealSheetPage() {
         </Card>
       )}
 
-      <Modal open={rateOpen} onOpenChange={(o) => { setRateOpen(o); if (!o) setPreview(null); }} title={`Meal rate — ${month}`} description="Preview the impact before saving. Saving recalculates every member's charge.">
+      <Modal open={rateOpen} onOpenChange={(o) => { setRateOpen(o); if (!o) setPreview(null); }} title={tr(`Meal rate — ${month}`, `মিল রেট — ${month}`)} description={tr("Preview the impact before saving. Saving recalculates every member's charge.", "সংরক্ষণের আগে প্রভাব দেখে নিন। সংরক্ষণ করলে সবার চার্জ পুনরায় হিসাব হবে।")}>
         <div className="space-y-3">
-          <Field label="Rate per point (৳)"><Input inputMode="decimal" placeholder="65" value={rateStr} onChange={(e) => { setRateStr(e.target.value); setPreview(null); }} /></Field>
-          <Field label="Specific date (optional)" hint="Leave empty to set the monthly rate.">
+          <Field label={tr("Rate per point (৳)", "প্রতি পয়েন্টের রেট (৳)")}><Input inputMode="decimal" placeholder="65" value={rateStr} onChange={(e) => { setRateStr(e.target.value); setPreview(null); }} /></Field>
+          <Field label={tr("Specific date (optional)", "নির্দিষ্ট তারিখ (ঐচ্ছিক)")} hint={tr("Leave empty to set the monthly rate.", "মাসিক রেট সেট করতে এটি ফাঁকা রাখুন।")}>
             <Input type="date" min={`${month}-01`} max={`${month}-31`} value={rateDate} onChange={(e) => { setRateDate(e.target.value); setPreview(null); }} />
           </Field>
           {preview && (
@@ -236,12 +246,12 @@ export default function MealSheetPage() {
                   <span className="tabular-nums"><Money poisha={m.currentChargePoisha} /> → <Money poisha={m.newChargePoisha} /></span>
                 </div>
               ))}
-              <div className="flex justify-between bg-primary-soft px-3 py-2 font-semibold"><span>Total</span><span><Money poisha={preview.currentTotalPoisha} /> → <Money poisha={preview.newTotalPoisha} /></span></div>
+              <div className="flex justify-between bg-primary-soft px-3 py-2 font-semibold"><span>{tr("Total", "মোট")}</span><span><Money poisha={preview.currentTotalPoisha} /> → <Money poisha={preview.newTotalPoisha} /></span></div>
             </div>
           )}
           <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={doPreview} loading={rateCall.isPending && !preview}>Preview impact</Button>
-            <Button onClick={doSave} disabled={!preview} loading={rateCall.isPending && !!preview}>Save rate</Button>
+            <Button variant="outline" onClick={doPreview} loading={rateCall.isPending && !preview}>{tr("Preview impact", "প্রভাব দেখুন")}</Button>
+            <Button onClick={doSave} disabled={!preview} loading={rateCall.isPending && !!preview}>{tr("Save rate", "রেট সংরক্ষণ")}</Button>
           </div>
         </div>
       </Modal>
@@ -249,15 +259,15 @@ export default function MealSheetPage() {
       <ConfirmDialog
         open={confirm !== null}
         onOpenChange={(o) => !o && setConfirm(null)}
-        title={confirm === "finalize" ? `Finalize ${month}?` : `Reopen ${month}?`}
-        description={confirm === "finalize" ? "Rates, points and meal entries for this month will be frozen. Only the month's end allows finalizing." : "Reopening unfreezes the month. A reason is required and recorded in the audit log."}
-        confirmLabel={confirm === "finalize" ? "Finalize" : "Reopen"}
+        title={confirm === "finalize" ? tr(`Finalize ${month}?`, `${month} চূড়ান্ত করবেন?`) : tr(`Reopen ${month}?`, `${month} পুনরায় খুলবেন?`)}
+        description={confirm === "finalize" ? tr("Rates, points and meal entries for this month will be frozen. Only the month's end allows finalizing.", "এই মাসের রেট, পয়েন্ট ও মিল এন্ট্রি লক হয়ে যাবে।") : tr("Reopening unfreezes the month. A reason is required and recorded in the audit log.", "পুনরায় খুললে মাসটি আনলক হবে। এর জন্য কারণ উল্লেখ করা আবশ্যক।")}
+        confirmLabel={confirm === "finalize" ? tr("Finalize", "চূড়ান্ত করুন") : tr("Reopen", "পুনরায় খুলুন")}
         loading={rateCall.isPending}
-        onConfirm={() => { if (confirm === "reopen" && reason.trim().length < 3) return toast.error("Enter a reason"); void doFinal(); }}
+        onConfirm={() => { if (confirm === "reopen" && reason.trim().length < 3) return toast.error(tr("Enter a reason", "একটি কারণ লিখুন")); void doFinal(); }}
       />
       {confirm === "reopen" && (
         <div className="fixed inset-x-4 bottom-24 z-[60] mx-auto max-w-md rounded-2xl border border-border bg-surface p-3 shadow-xl">
-          <Field label="Reason for reopening"><Input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={300} autoFocus /></Field>
+          <Field label={tr("Reason for reopening", "পুনরায় খোলার কারণ")}><Input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={300} autoFocus /></Field>
         </div>
       )}
     </>

@@ -12,11 +12,13 @@ import { Badge, ErrorState, PageHeader, PageSkeleton, Toggle } from "@/component
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { formatBdt, parseBdtToPoisha } from "@/lib/domain/money";
 import { formatPoints, parsePoints } from "@/lib/domain/points";
+import { useI18n } from "@/lib/i18n";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Any = any;
 
 export default function SettingsPage() {
+  const { t, tr, setLang } = useI18n();
   const me = useMe();
   const staff = isStaffRole(me.data?.user.role);
   const root = me.data?.user.role === "root";
@@ -44,18 +46,22 @@ export default function SettingsPage() {
   useEffect(() => { if (me.data) setProfile({ name: me.data.user.name, phone: me.data.user.phone ?? "" }); }, [me.data]);
 
   const saveSettings = useMutation({
-    mutationFn: (b: unknown) => api("/api/settings", { method: "PUT", body: b }),
-    onSuccess: () => { toast.success("Settings saved"); void qc.invalidateQueries(); },
+    mutationFn: (b: { language?: "en" | "bn"; [k: string]: unknown }) => api("/api/settings", { method: "PUT", body: b }),
+    onSuccess: (_res, vars) => {
+      if (vars.language === "en" || vars.language === "bn") setLang(vars.language);
+      toast.success(tr("Settings saved", "সেটিংস সংরক্ষিত হয়েছে"));
+      void qc.invalidateQueries();
+    },
     onError: (e) => toast.error(errMsg(e)),
   });
   const saveProfile = useMutation({
     mutationFn: () => api(`/api/members/${me.data!.user.uid}`, { method: "PATCH", body: { name: profile.name.trim(), phone: profile.phone.trim() || undefined } }),
-    onSuccess: () => { toast.success("Profile updated"); void qc.invalidateQueries({ queryKey: ["me"] }); void qc.invalidateQueries({ queryKey: ["members"] }); },
+    onSuccess: () => { toast.success(tr("Profile updated", "প্রোফাইল আপডেট হয়েছে")); void qc.invalidateQueries({ queryKey: ["me"] }); void qc.invalidateQueries({ queryKey: ["members"] }); },
     onError: (e) => toast.error(errMsg(e)),
   });
   const appoint = useMutation({
     mutationFn: (uid: string | null) => api("/api/manager", { method: "POST", body: { uid, reason: mgrReason.trim() || undefined } }),
-    onSuccess: () => { toast.success("Manager updated"); setMgrConfirm(false); setNewMgr(""); setMgrReason(""); void qc.invalidateQueries(); },
+    onSuccess: () => { toast.success(tr("Manager updated", "ম্যানেজার আপডেট হয়েছে")); setMgrConfirm(false); setNewMgr(""); setMgrReason(""); void qc.invalidateQueries(); },
     onError: (e) => toast.error(errMsg(e)),
   });
 
@@ -76,37 +82,37 @@ export default function SettingsPage() {
 
   return (
     <>
-      <PageHeader title="Settings" />
+      <PageHeader title={t("settings")} />
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
-          <CardHeader title="My profile" />
+          <CardHeader title={tr("My profile", "আমার প্রোফাইল")} />
           <CardBody className="space-y-3">
-            <Field label="Full name"><Input value={profile.name} onChange={(e) => setProfile({ ...profile, name: e.target.value })} maxLength={80} /></Field>
-            <Field label="Phone"><Input value={profile.phone} inputMode="tel" onChange={(e) => setProfile({ ...profile, phone: e.target.value })} maxLength={20} /></Field>
-            <Field label="Email"><Input value={me.data?.user.email ?? ""} disabled /></Field>
-            <Button loading={saveProfile.isPending} disabled={profile.name.trim().length < 2} onClick={() => saveProfile.mutate()}>Save profile</Button>
+            <Field label={tr("Full name", "পূর্ণ নাম")}><Input value={profile.name} onChange={(e) => setProfile({ ...profile, name: e.target.value })} maxLength={80} /></Field>
+            <Field label={tr("Phone", "ফোন")}><Input value={profile.phone} inputMode="tel" onChange={(e) => setProfile({ ...profile, phone: e.target.value })} maxLength={20} /></Field>
+            <Field label={tr("Email", "ইমেইল")}><Input value={me.data?.user.email ?? ""} disabled /></Field>
+            <Button loading={saveProfile.isPending} disabled={profile.name.trim().length < 2} onClick={() => saveProfile.mutate()}>{tr("Save profile", "প্রোফাইল সংরক্ষণ করুন")}</Button>
           </CardBody>
         </Card>
 
         {root && (
           <Card>
-            <CardHeader title="Manager" action={mgrName ? <Badge tone="orange">{mgrName}</Badge> : <Badge>None</Badge>} />
+            <CardHeader title={tr("Manager", "ম্যানেজার")} action={mgrName ? <Badge tone="orange">{mgrName}</Badge> : <Badge>{tr("None", "কেউ নেই")}</Badge>} />
             <CardBody className="space-y-3">
-              <p className="text-xs text-muted">Only the Root Admin can appoint, replace or remove the Manager. Exactly one Manager is active at a time.</p>
-              <Field label="Appoint / replace with">
+              <p className="text-xs text-muted">{tr("Only the Root Admin can appoint, replace or remove the Manager. Exactly one Manager is active at a time.", "শুধুমাত্র রুট অ্যাডমিন ম্যানেজার নিয়োগ, পরিবর্তন বা অপসারণ করতে পারেন। একসাথে কেবল একজন ম্যানেজার থাকেন।")}</p>
+              <Field label={tr("Appoint / replace with", "ম্যানেজার নিয়োগ / পরিবর্তন")}>
                 <Select value={newMgr} onChange={(e) => setNewMgr(e.target.value)}>
-                  <option value="">Select member…</option>
+                  <option value="">{tr("Select member…", "সদস্য নির্বাচন করুন…")}</option>
                   {members.data?.filter((m) => m.role !== "root" && m.status === "active" && m.uid !== mgr.data?.current?.uid).map((m) => <option key={m.uid} value={m.uid}>{m.name}</option>)}
                 </Select>
               </Field>
               <div className="flex gap-2">
-                <Button disabled={!newMgr} onClick={() => setMgrConfirm(true)}>Appoint</Button>
-                {mgr.data?.current && <Button variant="danger" onClick={() => { setNewMgr(""); setMgrConfirm(true); }}>Remove Manager</Button>}
+                <Button disabled={!newMgr} onClick={() => setMgrConfirm(true)}>{tr("Appoint", "নিয়োগ দিন")}</Button>
+                {mgr.data?.current && <Button variant="danger" onClick={() => { setNewMgr(""); setMgrConfirm(true); }}>{tr("Remove Manager", "ম্যানেজার সরান")}</Button>}
               </div>
               {mgr.data?.history?.length > 0 && (
                 <div>
-                  <p className="mb-1 text-xs font-semibold uppercase text-muted">Manager history</p>
-                  <ul className="space-y-1 text-xs">{(mgr.data.history as Any[]).map((h) => <li key={h._id}>{h.managerName ?? "—"}: {new Date(h.from).toLocaleDateString("en-GB")} → {h.to ? new Date(h.to).toLocaleDateString("en-GB") : "present"}{h.reason ? ` (${h.reason})` : ""}</li>)}</ul>
+                  <p className="mb-1 text-xs font-semibold uppercase text-muted">{tr("Manager history", "ম্যানেজারের ইতিহাস")}</p>
+                  <ul className="space-y-1 text-xs">{(mgr.data.history as Any[]).map((h) => <li key={h._id}>{h.managerName ?? "—"}: {new Date(h.from).toLocaleDateString("en-GB")} → {h.to ? new Date(h.to).toLocaleDateString("en-GB") : tr("present", "বর্তমান")}{h.reason ? ` (${h.reason})` : ""}</li>)}</ul>
                 </div>
               )}
             </CardBody>
@@ -116,50 +122,50 @@ export default function SettingsPage() {
         {staff && (
           <>
             <Card>
-              <CardHeader title="General" />
+              <CardHeader title={tr("General", "সাধারণ সেটিংস")} />
               <CardBody className="space-y-3">
-                <Field label="Mess name"><Input value={g.messName} onChange={(e) => setG({ ...g, messName: e.target.value })} maxLength={80} /></Field>
-                <Field label="Logo URL (optional)" hint="Link to an image; file upload is not enabled."><Input value={g.logoUrl ?? ""} onChange={(e) => setG({ ...g, logoUrl: e.target.value })} /></Field>
+                <Field label={tr("Mess name", "মেসের নাম")}><Input value={g.messName} onChange={(e) => setG({ ...g, messName: e.target.value })} maxLength={80} /></Field>
+                <Field label={tr("Logo URL (optional)", "লোগো লিংক (ঐচ্ছিক)")} hint={tr("Link to an image; file upload is not enabled.", "ছবির লিংক দিন; ফাইল আপলোড চালু নেই।")}><Input value={g.logoUrl ?? ""} onChange={(e) => setG({ ...g, logoUrl: e.target.value })} /></Field>
                 <div className="grid grid-cols-2 gap-3">
-                  <Field label="Currency"><Input value={g.currency} onChange={(e) => setG({ ...g, currency: e.target.value })} maxLength={8} /></Field>
-                  <Field label="Timezone"><Input value={g.timezone} onChange={(e) => setG({ ...g, timezone: e.target.value })} /></Field>
-                  <Field label="Date format"><Input value={g.dateFormat} onChange={(e) => setG({ ...g, dateFormat: e.target.value })} /></Field>
-                  <Field label="Language"><Select value={g.language} onChange={(e) => setG({ ...g, language: e.target.value })}><option value="en">English</option><option value="bn">বাংলা</option></Select></Field>
+                  <Field label={tr("Currency", "মুদ্রা")}><Input value={g.currency} onChange={(e) => setG({ ...g, currency: e.target.value })} maxLength={8} /></Field>
+                  <Field label={tr("Timezone", "টাইমজোন")}><Input value={g.timezone} onChange={(e) => setG({ ...g, timezone: e.target.value })} /></Field>
+                  <Field label={tr("Date format", "তারিখের ধরন")}><Input value={g.dateFormat} onChange={(e) => setG({ ...g, dateFormat: e.target.value })} /></Field>
+                  <Field label={tr("Language", "ভাষা")}><Select value={g.language} onChange={(e) => setG({ ...g, language: e.target.value })}><option value="en">English</option><option value="bn">বাংলা</option></Select></Field>
                 </div>
-                <Field label="Contact phone"><Input value={g.contact?.phone ?? ""} onChange={(e) => setG({ ...g, contact: { ...g.contact, phone: e.target.value } })} /></Field>
-                <Field label="Contact email"><Input value={g.contact?.email ?? ""} onChange={(e) => setG({ ...g, contact: { ...g.contact, email: e.target.value } })} /></Field>
-                <Button loading={saveSettings.isPending} onClick={() => saveSettings.mutate({ messName: g.messName.trim(), logoUrl: g.logoUrl ?? "", currency: g.currency.trim(), timezone: g.timezone.trim(), dateFormat: g.dateFormat.trim(), language: g.language, contact: g.contact })}>Save general settings</Button>
+                <Field label={tr("Contact phone", "যোগাযোগের ফোন")}><Input value={g.contact?.phone ?? ""} onChange={(e) => setG({ ...g, contact: { ...g.contact, phone: e.target.value } })} /></Field>
+                <Field label={tr("Contact email", "যোগাযোগের ইমেইল")}><Input value={g.contact?.email ?? ""} onChange={(e) => setG({ ...g, contact: { ...g.contact, email: e.target.value } })} /></Field>
+                <Button loading={saveSettings.isPending} onClick={() => saveSettings.mutate({ messName: g.messName.trim(), logoUrl: g.logoUrl ?? "", currency: g.currency.trim(), timezone: g.timezone.trim(), dateFormat: g.dateFormat.trim(), language: g.language, contact: g.contact })}>{tr("Save general settings", "সাধারণ সেটিংস সংরক্ষণ")}</Button>
               </CardBody>
             </Card>
 
             <Card>
-              <CardHeader title="Meal settings" />
+              <CardHeader title={tr("Meal settings", "মিল সেটিংস")} />
               <CardBody className="space-y-3">
                 <div className="grid grid-cols-3 gap-2">
-                  {(["breakfast", "lunch", "dinner"] as const).map((m) => <Field key={m} label={`${m} points`}><Input inputMode="decimal" value={pts[m]} onChange={(e) => setPts({ ...pts, [m]: e.target.value })} /></Field>)}
+                  {(["breakfast", "lunch", "dinner"] as const).map((m) => <Field key={m} label={`${t(m)} ${t("points")}`}><Input inputMode="decimal" value={pts[m]} onChange={(e) => setPts({ ...pts, [m]: e.target.value })} /></Field>)}
                 </div>
                 <div className="grid grid-cols-3 gap-2">
-                  <Field label="Opens (days before)"><Input type="number" min={0} max={7} value={g.cutoff.openDaysBefore} onChange={(e) => setG({ ...g, cutoff: { ...g.cutoff, openDaysBefore: e.target.value } })} /></Field>
-                  <Field label="Opens at"><Input type="time" value={g.cutoff.openTime} onChange={(e) => setG({ ...g, cutoff: { ...g.cutoff, openTime: e.target.value } })} /></Field>
-                  <Field label="Closes at (meal day)"><Input type="time" value={g.cutoff.closeTime} onChange={(e) => setG({ ...g, cutoff: { ...g.cutoff, closeTime: e.target.value } })} /></Field>
+                  <Field label={tr("Opens (days before)", "শুরু (কত দিন আগে)")}><Input type="number" min={0} max={7} value={g.cutoff.openDaysBefore} onChange={(e) => setG({ ...g, cutoff: { ...g.cutoff, openDaysBefore: e.target.value } })} /></Field>
+                  <Field label={tr("Opens at", "খোলার সময়")}><Input type="time" value={g.cutoff.openTime} onChange={(e) => setG({ ...g, cutoff: { ...g.cutoff, openTime: e.target.value } })} /></Field>
+                  <Field label={tr("Closes at (meal day)", "বন্ধের সময় (মিলের দিন)")}><Input type="time" value={g.cutoff.closeTime} onChange={(e) => setG({ ...g, cutoff: { ...g.cutoff, closeTime: e.target.value } })} /></Field>
                 </div>
                 <div className="space-y-2">
-                  <p className="text-xs font-medium">Default status for new members / unset days</p>
-                  {(["breakfast", "lunch", "dinner"] as const).map((m) => <div key={m} className="flex items-center justify-between text-sm capitalize"><span>{m} ON by default</span><Toggle label={`${m} default`} checked={g.defaultMeal[m]} onChange={(v) => setG({ ...g, defaultMeal: { ...g.defaultMeal, [m]: v } })} /></div>)}
+                  <p className="text-xs font-medium">{tr("Default status for new members / unset days", "নতুন সদস্য বা সেট না করা দিনের ডিফল্ট অবস্থা")}</p>
+                  {(["breakfast", "lunch", "dinner"] as const).map((m) => <div key={m} className="flex items-center justify-between text-sm"><span>{t(m)} {tr("ON by default", "ডিফল্ট চালু")}</span><Toggle label={`${t(m)} default`} checked={g.defaultMeal[m]} onChange={(v) => setG({ ...g, defaultMeal: { ...g.defaultMeal, [m]: v } })} /></div>)}
                 </div>
-                <p className="text-xs text-muted">Monthly and date-specific points are configured from My Meals → Meal points.</p>
-                <Button loading={saveSettings.isPending} onClick={saveMeal}>Save meal settings</Button>
+                <p className="text-xs text-muted">{tr("Monthly and date-specific points are configured from My Meals → Meal points.", "মাসিক ও নির্দিষ্ট দিনের পয়েন্ট 'আমার মিল → মিল পয়েন্ট' থেকে সেট করা যায়।")}</p>
+                <Button loading={saveSettings.isPending} onClick={saveMeal}>{tr("Save meal settings", "মিল সেটিংস সংরক্ষণ")}</Button>
               </CardBody>
             </Card>
 
             <Card>
-              <CardHeader title="Notifications" />
+              <CardHeader title={t("notifications")} />
               <CardBody className="space-y-3">
-                <Field label="Low balance threshold (৳)" hint={`Alert when balance is below ${formatBdt(parseBdtToPoisha(threshold) ?? 0)}. Negative balances always alert.`}><Input inputMode="decimal" value={threshold} onChange={(e) => setThreshold(e.target.value)} /></Field>
-                {([["email", "Email notifications (master switch)"], ["lowBalance", "Low / negative balance alerts"], ["payment", "Payment notifications"], ["bazar", "Bazar notifications"], ["mealOverride", "Meal override notifications"]] as const).map(([k, label]) => (
+                <Field label={tr("Low balance threshold (৳)", "লো ব্যালেন্স সীমা (৳)")} hint={tr(`Alert when balance is below ${formatBdt(parseBdtToPoisha(threshold) ?? 0)}. Negative balances always alert.`, `ব্যালেন্স ${formatBdt(parseBdtToPoisha(threshold) ?? 0)}-এর নিচে নামলে সতর্কতা যাবে। ঋণাত্মক ব্যালেন্সে সবসময় সতর্কতা যায়।`)}><Input inputMode="decimal" value={threshold} onChange={(e) => setThreshold(e.target.value)} /></Field>
+                {([["email", tr("Email notifications (master switch)", "ইমেইল নোটিফিকেশন (মূল সুইচ)")], ["lowBalance", tr("Low / negative balance alerts", "লো / ঋণাত্মক ব্যালেন্স সতর্কতা")], ["payment", tr("Payment notifications", "পেমেন্ট নোটিফিকেশন")], ["bazar", tr("Bazar notifications", "বাজার নোটিফিকেশন")], ["mealOverride", tr("Meal override notifications", "মিল পরিবর্তনের নোটিফিকেশন")]] as const).map(([k, label]) => (
                   <div key={k} className="flex items-center justify-between text-sm"><span>{label}</span><Toggle label={label} checked={g.notifications[k]} onChange={(v) => setG({ ...g, notifications: { ...g.notifications, [k]: v } })} /></div>
                 ))}
-                <Button loading={saveSettings.isPending} onClick={saveThreshold}>Save notification settings</Button>
+                <Button loading={saveSettings.isPending} onClick={saveThreshold}>{tr("Save notification settings", "নোটিফিকেশন সেটিংস সংরক্ষণ")}</Button>
               </CardBody>
             </Card>
           </>
@@ -170,9 +176,9 @@ export default function SettingsPage() {
         open={mgrConfirm}
         onOpenChange={setMgrConfirm}
         danger={!newMgr}
-        title={newMgr ? `Appoint ${members.data?.find((m) => m.uid === newMgr)?.name} as Manager?` : "Remove the current Manager?"}
-        description={`${mgrName ? `${mgrName} will lose Manager permissions immediately. ` : ""}This is recorded in the audit log.`}
-        confirmLabel={newMgr ? "Appoint" : "Remove"}
+        title={newMgr ? tr(`Appoint ${members.data?.find((m) => m.uid === newMgr)?.name} as Manager?`, `${members.data?.find((m) => m.uid === newMgr)?.name}-কে ম্যানেজার করবেন?`) : tr("Remove the current Manager?", "বর্তমান ম্যানেজারকে সরাবেন?")}
+        description={tr(`${mgrName ? `${mgrName} will lose Manager permissions immediately. ` : ""}This is recorded in the audit log.`, `${mgrName ? `${mgrName} সাথে সাথে ম্যানেজার ক্ষমতা হারাবেন। ` : ""}এটি অডিট লগে সংরক্ষিত হবে।`)}
+        confirmLabel={newMgr ? tr("Appoint", "নিয়োগ দিন") : tr("Remove", "সরান")}
         loading={appoint.isPending}
         onConfirm={() => appoint.mutate(newMgr || null)}
       />

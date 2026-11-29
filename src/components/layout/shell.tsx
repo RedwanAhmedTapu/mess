@@ -3,13 +3,13 @@
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { BarChart3, Bell, Calendar, ChevronLeft, ChevronRight, Home, History, LogOut, Menu, Receipt, Settings, ShoppingBasket, Table2, Users, Utensils, Wallet, X } from "lucide-react";
+import { BarChart3, Bell, Calendar, ChevronLeft, ChevronRight, Coins, Home, History, LogOut, Menu, Receipt, Settings, ShoppingBasket, Table2, Users, Utensils, Wallet, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { logout } from "@/lib/auth-client";
-import { useI18n, type DictKey } from "@/lib/i18n";
+import { useI18n, type DictKey, type Lang } from "@/lib/i18n";
 import { NotificationBell } from "@/components/layout/notification-bell";
 
 interface User {
@@ -34,6 +34,7 @@ const ITEMS: Item[] = [
   { href: "/meal-sheet", key: "mealSheet", icon: Table2 },
   { href: "/payments", key: "payments", icon: Wallet, mobile: true },
   { href: "/bazar", key: "bazar", icon: ShoppingBasket, mobile: true },
+  { href: "/pool", key: "pool", icon: Coins },
   { href: "/fund", key: "fund", icon: Receipt },
   { href: "/expenses", key: "expenses", icon: Calendar },
   { href: "/members", key: "members", icon: Users },
@@ -42,13 +43,20 @@ const ITEMS: Item[] = [
   { href: "/settings", key: "settings", icon: Settings },
 ];
 
-const roleLabel = { root: "Root Admin", manager: "Manager", member: "Member" } as const;
+const roleLabel = {
+  root: { en: "Root Admin", bn: "রুট অ্যাডমিন" },
+  manager: { en: "Manager", bn: "ম্যানেজার" },
+  member: { en: "Member", bn: "সদস্য" },
+} as const;
 
-export function Shell({ user, messName, children }: { user: User; messName: string; children: ReactNode }) {
+export function Shell({ user, messName, defaultLang = "en", children }: { user: User; messName: string; defaultLang?: Lang; children: ReactNode }) {
   const path = usePathname();
-  const { t, lang, setLang } = useI18n();
+  const { t, tr, lang, setLang, syncDefaultLang } = useI18n();
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
+  useEffect(() => {
+    syncDefaultLang(defaultLang);
+  }, [defaultLang, syncDefaultLang]);
   const staff = user.role !== "member";
   const items = ITEMS.filter((i) => !i.staff || staff);
   const active = (h: string) => path === h || path.startsWith(`${h}/`);
@@ -104,7 +112,7 @@ export function Shell({ user, messName, children }: { user: User; messName: stri
               )}
               <div className="hidden text-left leading-tight sm:block">
                 <p className="max-w-[140px] truncate text-sm font-semibold">{user.name}</p>
-                <p className="text-xs text-muted">{roleLabel[user.role]}</p>
+                <p className="text-xs text-muted">{tr(roleLabel[user.role].en, roleLabel[user.role].bn)}</p>
               </div>
               <Button variant="ghost" size="icon" onClick={() => void logout()} aria-label={t("logout")}>
                 <LogOut className="h-4 w-4" />

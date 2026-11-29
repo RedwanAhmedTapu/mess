@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { api, errMsg } from "@/lib/client-api";
 import { isStaffRole, useMe, useMembers } from "@/hooks/use-me";
+import { useI18n } from "@/lib/i18n";
 import {
   formatAuditEntry,
   type AuditCategory,
@@ -39,24 +40,24 @@ interface AuditListResponse {
 }
 
 const ACTION_FILTERS = [
-  { value: "", label: "All activities" },
-  { value: "meal", label: "All meal activities" },
-  { value: "meal_points", label: "Meal points" },
-  { value: "meal_rate", label: "Meal rates" },
-  { value: "ledger", label: "Payments & ledger" },
-  { value: "fund", label: "Mess fund" },
-  { value: "expense", label: "Expenses" },
-  { value: "bazar", label: "Bazar" },
-  { value: "month", label: "Monthly reports" },
-  { value: "settings", label: "Settings" },
-  { value: "member", label: "Members" },
-  { value: "manager", label: "Manager changes", rootOnly: true },
+  { value: "", label: "All activities", labelBn: "সব কার্যক্রম" },
+  { value: "meal", label: "All meal activities", labelBn: "সব মিল কার্যক্রম" },
+  { value: "meal_points", label: "Meal points", labelBn: "মিল পয়েন্ট" },
+  { value: "meal_rate", label: "Meal rates", labelBn: "মিল রেট" },
+  { value: "ledger", label: "Payments & ledger", labelBn: "পেমেন্ট ও লেজার" },
+  { value: "fund", label: "Mess fund", labelBn: "মেস ফান্ড" },
+  { value: "expense", label: "Expenses", labelBn: "খরচ" },
+  { value: "bazar", label: "Bazar", labelBn: "বাজার" },
+  { value: "month", label: "Monthly reports", labelBn: "মাসিক রিপোর্ট" },
+  { value: "settings", label: "Settings", labelBn: "সেটিংস" },
+  { value: "member", label: "Members", labelBn: "সদস্য" },
+  { value: "manager", label: "Manager changes", labelBn: "ম্যানেজার পরিবর্তন", rootOnly: true },
 ] as const;
 
-const ROLE_META: Record<AuditEntry["actorRole"], { label: string; tone: BadgeTone }> = {
-  root: { label: "Root Admin", tone: "orange" },
-  manager: { label: "Manager", tone: "blue" },
-  member: { label: "Member", tone: "gray" },
+const ROLE_META: Record<AuditEntry["actorRole"], { label: string; labelBn: string; tone: BadgeTone }> = {
+  root: { label: "Root Admin", labelBn: "রুট অ্যাডমিন", tone: "orange" },
+  manager: { label: "Manager", labelBn: "ম্যানেজার", tone: "blue" },
+  member: { label: "Member", labelBn: "সদস্য", tone: "gray" },
 };
 
 const CATEGORY_ICON: Record<AuditCategory, { icon: typeof Activity; bg: string }> = {
@@ -70,14 +71,14 @@ const CATEGORY_ICON: Record<AuditCategory, { icon: typeof Activity; bg: string }
   other: { icon: Activity, bg: "bg-gray-100 text-gray-700" },
 };
 
-function dayBucketLabel(iso: string): string {
+function dayBucketLabel(iso: string, tr: (en: string, bn: string) => string): string {
   const d = new Date(iso);
   const now = new Date();
   const key = (x: Date) => `${x.getFullYear()}-${x.getMonth()}-${x.getDate()}`;
   const yesterday = new Date(now);
   yesterday.setDate(now.getDate() - 1);
-  if (key(d) === key(now)) return "Today";
-  if (key(d) === key(yesterday)) return "Yesterday";
+  if (key(d) === key(now)) return tr("Today", "আজ");
+  if (key(d) === key(yesterday)) return tr("Yesterday", "গতকাল");
   return d.toLocaleDateString("en-GB", { weekday: "short", day: "2-digit", month: "short", year: "numeric" });
 }
 
@@ -86,8 +87,9 @@ function fmtTime(iso: string): string {
 }
 
 function ActivityRow({ entry, resolveMember }: { entry: AuditEntry; resolveMember: (uid?: string | null) => string | undefined }) {
+  const { lang, tr } = useI18n();
   const [expanded, setExpanded] = useState(false);
-  const info = useMemo(() => formatAuditEntry(entry, resolveMember), [entry, resolveMember]);
+  const info = useMemo(() => formatAuditEntry(entry, resolveMember, lang), [entry, resolveMember, lang]);
   const IconMeta = CATEGORY_ICON[info.category];
   const Icon = IconMeta.icon;
   const role = ROLE_META[entry.actorRole] ?? ROLE_META.member;
@@ -110,9 +112,9 @@ function ActivityRow({ entry, resolveMember }: { entry: AuditEntry; resolveMembe
               </div>
               <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted">
                 <span>
-                  by <strong className="font-medium text-foreground">{entry.actorName}</strong>
+                  {tr("by", "সম্পাদক:")} <strong className="font-medium text-foreground">{entry.actorName}</strong>
                 </span>
-                <Badge tone={role.tone}>{role.label}</Badge>
+                <Badge tone={role.tone}>{tr(role.label, role.labelBn)}</Badge>
                 <span aria-hidden>•</span>
                 <time dateTime={entry.createdAt} title={new Date(entry.createdAt).toLocaleString()}>
                   {fmtTime(entry.createdAt)}
@@ -129,7 +131,7 @@ function ActivityRow({ entry, resolveMember }: { entry: AuditEntry; resolveMembe
                 onClick={() => setExpanded((v) => !v)}
                 aria-expanded={expanded}
               >
-                {expanded ? "Hide changes" : "View changes"}
+                {expanded ? tr("Hide changes", "পরিবর্তন লুকান") : tr("View changes", "পরিবর্তন দেখুন")}
                 {expanded ? <ChevronUp className="h-3.5 w-3.5" aria-hidden /> : <ChevronDown className="h-3.5 w-3.5" aria-hidden />}
               </Button>
             )}
@@ -150,7 +152,7 @@ function ActivityRow({ entry, resolveMember }: { entry: AuditEntry; resolveMembe
             <div className="mt-2.5 flex items-start gap-2 rounded-xl bg-gray-50 px-3 py-2 text-xs text-foreground">
               <MessageSquareText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted" aria-hidden />
               <p className="min-w-0 break-words">
-                <span className="font-medium text-muted">Note: </span>
+                <span className="font-medium text-muted">{tr("Note:", "নোট:")} </span>
                 {entry.reason}
               </p>
             </div>
@@ -185,14 +187,14 @@ function ActivityRow({ entry, resolveMember }: { entry: AuditEntry; resolveMembe
 
               {info.memberSnapshots && info.memberSnapshots.length > 0 && (
                 <div>
-                  <p className="mb-1.5 text-xs font-semibold text-muted">Snapshot before reopen</p>
+                  <p className="mb-1.5 text-xs font-semibold text-muted">{tr("Snapshot before reopen", "পুনরায় খোলার আগের হিসাব")}</p>
                   <div className="overflow-x-auto rounded-lg border border-border bg-surface">
                     <table className="w-full text-left text-xs">
                       <thead>
                         <tr className="bg-gray-50 text-muted">
-                          <th className="px-2.5 py-1.5 font-semibold">Member</th>
-                          <th className="px-2.5 py-1.5 font-semibold">Points</th>
-                          <th className="px-2.5 py-1.5 font-semibold">Charge</th>
+                          <th className="px-2.5 py-1.5 font-semibold">{tr("Member", "সদস্য")}</th>
+                          <th className="px-2.5 py-1.5 font-semibold">{tr("Points", "পয়েন্ট")}</th>
+                          <th className="px-2.5 py-1.5 font-semibold">{tr("Charge", "চার্জ")}</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-border">
@@ -217,6 +219,7 @@ function ActivityRow({ entry, resolveMember }: { entry: AuditEntry; resolveMembe
 }
 
 export default function HistoryPage() {
+  const { tr } = useI18n();
   const me = useMe();
   const staff = isStaffRole(me.data?.user.role);
   const members = useMembers();
@@ -247,13 +250,13 @@ export default function HistoryPage() {
   const grouped = useMemo(() => {
     const groups: { label: string; items: AuditEntry[] }[] = [];
     for (const item of q.data?.items ?? []) {
-      const label = dayBucketLabel(item.createdAt);
+      const label = dayBucketLabel(item.createdAt, tr);
       const last = groups[groups.length - 1];
       if (last && last.label === label) last.items.push(item);
       else groups.push({ label, items: [item] });
     }
     return groups;
-  }, [q.data?.items]);
+  }, [q.data?.items, tr]);
 
   const hasFilters = Boolean(action || (memberUid && staff));
   const total = q.data?.total ?? 0;
@@ -263,12 +266,12 @@ export default function HistoryPage() {
   return (
     <>
       <PageHeader
-        title="Activity history"
-        subtitle={staff ? "Clear timeline of all mess actions and changes." : "Timeline of activities involving your account."}
+        title={tr("Activity history", "কার্যকলাপের ইতিহাস")}
+        subtitle={staff ? tr("Clear timeline of all mess actions and changes.", "মেসের সব কার্যক্রম ও পরিবর্তনের সহজ টাইমলাইন।") : tr("Timeline of activities involving your account.", "আপনার অ্যাকাউন্ট সম্পর্কিত কার্যক্রমের টাইমলাইন।")}
         actions={
           <>
             <Select
-              aria-label="Activity type"
+              aria-label={tr("Activity type", "কার্যক্রমের ধরন")}
               value={action}
               onChange={(e) => {
                 setAction(e.target.value);
@@ -277,20 +280,20 @@ export default function HistoryPage() {
             >
               {ACTION_FILTERS.filter((f) => !("rootOnly" in f && f.rootOnly) || me.data?.user.role === "root").map((f) => (
                 <option key={f.value} value={f.value}>
-                  {f.label}
+                  {tr(f.label, f.labelBn)}
                 </option>
               ))}
             </Select>
             {staff && (
               <Select
-                aria-label="Member"
+                aria-label={tr("Member", "সদস্য")}
                 value={memberUid}
                 onChange={(e) => {
                   setMemberUid(e.target.value);
                   setPage(1);
                 }}
               >
-                <option value="">All members</option>
+                <option value="">{tr("All members", "সব সদস্য")}</option>
                 {members.data?.map((m) => (
                   <option key={m.uid} value={m.uid}>
                     {m.name}
@@ -310,7 +313,7 @@ export default function HistoryPage() {
                 }}
               >
                 <RotateCcw className="h-3.5 w-3.5" aria-hidden />
-                Reset
+                {tr("Reset", "রিসেট")}
               </Button>
             )}
           </>
@@ -329,8 +332,8 @@ export default function HistoryPage() {
         <Card>
           <CardBody>
             <Empty
-              title="No activity found"
-              hint={hasFilters ? "Try clearing or changing your filters." : "Actions performed in the mess will appear here."}
+              title={tr("No activity found", "কোনো কার্যক্রম পাওয়া যায়নি")}
+              hint={hasFilters ? tr("Try clearing or changing your filters.", "ফিল্টার পরিবর্তন বা রিসেট করে দেখুন।") : tr("Actions performed in the mess will appear here.", "মেসে করা সব কার্যক্রম এখানে দেখাবে।")}
               action={
                 hasFilters ? (
                   <Button
@@ -343,7 +346,7 @@ export default function HistoryPage() {
                       setPage(1);
                     }}
                   >
-                    Clear filters
+                    {tr("Clear filters", "ফিল্টার মুছুন")}
                   </Button>
                 ) : undefined
               }
@@ -354,7 +357,7 @@ export default function HistoryPage() {
         <div className="space-y-5">
           <div className="flex items-center justify-between text-xs text-muted">
             <span>
-              Showing <strong className="text-foreground">{start}–{end}</strong> of <strong className="text-foreground">{total}</strong> activities
+              {tr("Showing", "দেখানো হচ্ছে")} <strong className="text-foreground">{start}–{end}</strong> {tr("of", "/")} <strong className="text-foreground">{total}</strong> {tr("activities", "টি কার্যক্রম")}
             </span>
           </div>
 

@@ -6,6 +6,7 @@ import { notify, flushEmails } from "@/services/notifications";
 import { evaluateLowBalances } from "@/services/accounting";
 import { formatBdt } from "@/lib/domain/money";
 import { isStaff } from "@/lib/permissions";
+import { assertMonthNotPurged } from "@/lib/purge-guard";
 import type { LedgerBucket, LedgerDoc, PaymentDoc, UserDoc } from "@/models/types";
 
 export type EntryType = "deposit" | "refund" | "due" | "adjustment";
@@ -40,6 +41,7 @@ function effectFor(i: CreateEntryInput): number {
  * (unique indexes on member_payments.clientRequestId and ledger.idempotencyKey).
  */
 export async function createEntry(actor: Actor, input: CreateEntryInput): Promise<{ id: ObjectId; duplicate: boolean }> {
+  await assertMonthNotPurged(input.paymentDate.slice(0, 7));
   const member = await (await col<UserDoc>("users")).findOne({ uid: input.memberUid });
   if (!member) throw new ApiError(404, "NOT_FOUND", "Member not found");
   const effect = effectFor(input);
@@ -102,6 +104,10 @@ export async function createEntry(actor: Actor, input: CreateEntryInput): Promis
 
 /** Corrections are reversal entries — original records are never edited or deleted. */
 export async function reverseEntry(actor: Actor, id: ObjectId, reason: string) {
+  const prePay = await (await col<PaymentDoc>("member_payments")).findOne({ _id: id }, { projection: { paymentDate: 1 } });
+  const preLedger = prePay ? null : await (await col<LedgerDoc>("member_account_ledger")).findOne({ _id: id }, { projection: { date: 1 } });
+  const targetMonth = (prePay?.paymentDate ?? preLedger?.date)?.slice(0, 7);
+  if (targetMonth) await assertMonthNotPurged(targetMonth);
   const out = await withTx(async (session, db) => {
     const payments = db.collection<PaymentDoc>("member_payments");
     const ledger = db.collection<LedgerDoc>("member_account_ledger");

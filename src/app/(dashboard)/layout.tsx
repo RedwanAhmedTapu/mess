@@ -21,7 +21,7 @@ export default async function DashboardLayout({ children }: { children: ReactNod
       </main>
     );
   return (
-    <Shell user={user} messName={settings.messName}>
+    <Shell user={user} messName={settings.messName} defaultLang={settings.language}>
       {children}
     </Shell>
   );

@@ -2,6 +2,7 @@ import { ObjectId, type ClientSession } from "mongodb";
 import { col, isDuplicateKey, withTx } from "@/lib/mongodb";
 import { ApiError } from "@/lib/api";
 import { audit, type Actor } from "@/services/audit";
+import { assertMonthNotPurged } from "@/lib/purge-guard";
 import type { ExpenseDoc, FundTxDoc } from "@/models/types";
 
 type FundType = FundTxDoc["type"];
@@ -26,6 +27,7 @@ export interface FundInput {
 }
 
 export async function addFundTx(actor: Actor, input: FundInput) {
+  await assertMonthNotPurged(input.date.slice(0, 7));
   const direction = DIRECTION[input.type] ?? input.direction;
   if (!direction) throw new ApiError(400, "DIRECTION_REQUIRED", "Adjustments need a direction (in/out)");
   const c = await col<FundTxDoc>("fund_transactions");
@@ -50,22 +52,40 @@ export async function addFundTx(actor: Actor, input: FundInput) {
   }
 }
 
-/** Used by expenses and bazar approval; keyed so one source can never hit the fund twice. */
+/** Excludes legacy bazar rows that were previously posted to the Mess Fund before the Meal Pool split. */
+export const NON_LEGACY_BAZAR_FILTER = {
+  type: { $ne: "bazar" },
+  sourceType: { $ne: "bazar" },
+  legacy: { $ne: true },
+} as const;
+
+/** Used by non-bazar expenses; keyed so one source can never hit the fund twice. */
 export async function postSourcedFundTx(
   session: ClientSession,
   actor: Actor,
-  tx: { type: FundType; direction: "in" | "out"; amountPoisha: number; date: string; category: string; description: string; sourceType: "expense" | "bazar"; sourceKey: string },
+  tx: { type: Exclude<FundType, "bazar">; direction: "in" | "out"; amountPoisha: number; date: string; category: string; description: string; sourceType: "expense"; sourceKey: string },
 ) {
-  const db = (await col<FundTxDoc>("fund_transactions"));
+  const db = await col<FundTxDoc>("fund_transactions");
   await db.insertOne({ ...tx, createdAt: new Date(), createdBy: actor.uid, createdByName: actor.name } as FundTxDoc, { session });
 }
 
 export async function fundSummary(month?: string) {
   const c = await col<FundTxDoc>("fund_transactions");
   const [totals, byMonth, byCategory] = await Promise.all([
-    c.aggregate<{ _id: { type: string; direction: string }; sum: number }>([{ $group: { _id: { type: "$type", direction: "$direction" }, sum: { $sum: "$amountPoisha" } } }]).toArray(),
-    c.aggregate<{ _id: { m: string; d: string }; sum: number }>([{ $group: { _id: { m: { $substrBytes: ["$date", 0, 7] }, d: "$direction" }, sum: { $sum: "$amountPoisha" } } }, { $sort: { "_id.m": 1 } }]).toArray(),
-    c.aggregate<{ _id: string; sum: number }>([{ $match: { direction: "out", ...(month ? { date: { $gte: `${month}-01`, $lte: `${month}-31` } } : {}) } }, { $group: { _id: "$category", sum: { $sum: "$amountPoisha" } } }, { $sort: { sum: -1 } }]).toArray(),
+    c.aggregate<{ _id: { type: string; direction: string }; sum: number }>([
+      { $match: NON_LEGACY_BAZAR_FILTER },
+      { $group: { _id: { type: "$type", direction: "$direction" }, sum: { $sum: "$amountPoisha" } } },
+    ]).toArray(),
+    c.aggregate<{ _id: { m: string; d: string }; sum: number }>([
+      { $match: NON_LEGACY_BAZAR_FILTER },
+      { $group: { _id: { m: { $substrBytes: ["$date", 0, 7] }, d: "$direction" }, sum: { $sum: "$amountPoisha" } } },
+      { $sort: { "_id.m": 1 } },
+    ]).toArray(),
+    c.aggregate<{ _id: string; sum: number }>([
+      { $match: { ...NON_LEGACY_BAZAR_FILTER, direction: "out", ...(month ? { date: { $gte: `${month}-01`, $lte: `${month}-31` } } : {}) } },
+      { $group: { _id: "$category", sum: { $sum: "$amountPoisha" } } },
+      { $sort: { sum: -1 } },
+    ]).toArray(),
   ]);
   const sum = (f: (t: { type: string; direction: string }) => boolean) => totals.filter((t) => f(t._id)).reduce((s, t) => s + t.sum, 0);
   const opening = sum((t) => t.type === "opening");
@@ -96,7 +116,7 @@ export async function fundSummary(month?: string) {
 
 export async function listFundTx(f: { month?: string; category?: string; page: number; limit: number }) {
   const c = await col<FundTxDoc>("fund_transactions");
-  const filter: Record<string, unknown> = {};
+  const filter: Record<string, unknown> = { ...NON_LEGACY_BAZAR_FILTER };
   if (f.month) filter.date = { $gte: `${f.month}-01`, $lte: `${f.month}-31` };
   if (f.category) filter.category = f.category;
   const [items, total] = await Promise.all([c.find(filter).sort({ date: -1, createdAt: -1 }).skip((f.page - 1) * f.limit).limit(f.limit).toArray(), c.countDocuments(filter)]);
@@ -118,6 +138,7 @@ export interface ExpenseInput {
 }
 
 export async function createExpense(actor: Actor, input: ExpenseInput) {
+  await assertMonthNotPurged(input.date.slice(0, 7));
   const c = await col<ExpenseDoc>("expenses");
   try {
     const id = await withTx(async (session, db) => {
@@ -137,6 +158,8 @@ export async function createExpense(actor: Actor, input: ExpenseInput) {
 }
 
 export async function voidExpense(actor: Actor, id: ObjectId, reason: string) {
+  const pre = await (await col<ExpenseDoc>("expenses")).findOne({ _id: id }, { projection: { date: 1 } });
+  if (pre) await assertMonthNotPurged(pre.date.slice(0, 7));
   await withTx(async (session, db) => {
     const exp = await db.collection<ExpenseDoc>("expenses").findOneAndUpdate({ _id: id, voided: false }, { $set: { voided: true, voidReason: reason } }, { session, returnDocument: "before" });
     if (!exp) throw new ApiError(404, "NOT_FOUND", "Expense not found or already voided");

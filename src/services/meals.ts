@@ -18,6 +18,7 @@ import { canMemberModify, daysOfMonth, todayInTz, windowStatus, getMealWindow } 
 import { MEALS, type MealFlags, type MealPoints } from "@/lib/domain/points";
 import { formatBdt } from "@/lib/domain/money";
 import { isStaff } from "@/lib/permissions";
+import { assertMonthNotPurged } from "@/lib/purge-guard";
 import type {
   DailyMealSettingDoc,
   MealEntryDoc,
@@ -25,6 +26,7 @@ import type {
   MonthlyMealSettingDoc,
   MonthlyReportDoc,
   MonthlySummaryDoc,
+  PurgedMonthDoc,
   RateDoc,
   UserDoc,
 } from "@/models/types";
@@ -79,6 +81,7 @@ export async function changeMeals(actor: Actor, input: ChangeInput, opts: { viaR
   const results: ChangeResult[] = [];
   const finalizedCache = new Map<string, boolean>();
   const monthsNeeded = [...new Set(dates.map((d) => d.slice(0, 7)))];
+  await assertMonthNotPurged(monthsNeeded);
   for (const m of monthsNeeded) finalizedCache.set(m, await isFinalized(m));
   const existing = new Map<string, MealEntryDoc>();
   const entryCol = await col<MealEntryDoc>("meal_entries");
@@ -168,6 +171,7 @@ export async function changeMeals(actor: Actor, input: ChangeInput, opts: { viaR
 /* ------------------------------ exception requests ------------------------------ */
 
 export async function createRequest(actor: Actor, input: { date: string; meals: Partial<MealFlags>; reason: string }) {
+  await assertMonthNotPurged(input.date.slice(0, 7));
   const settings = await getSettings();
   const st = windowStatus(new Date(), input.date, settings.timezone, settings.cutoff);
   if (st !== "closed") throw new ApiError(400, "USE_DIRECT", "This date is still editable — change it directly");
@@ -197,6 +201,9 @@ export async function listRequests(actor: Actor, status?: string) {
 
 export async function decideRequest(actor: Actor, id: ObjectId, action: "approve" | "reject", note?: string) {
   const c = await col<MealRequestDoc>("meal_requests");
+  const existing = await c.findOne({ _id: id, status: "pending" });
+  if (!existing) throw new ApiError(404, "NOT_FOUND", "Pending request not found");
+  await assertMonthNotPurged(existing.date.slice(0, 7));
   const req = await c.findOneAndUpdate({ _id: id, status: "pending" }, { $set: { status: action === "approve" ? "approved" : "rejected", decidedBy: actor.uid, decidedAt: new Date(), decisionNote: note } }, { returnDocument: "before" });
   if (!req) throw new ApiError(404, "NOT_FOUND", "Pending request not found");
   if (action === "approve") {
@@ -214,7 +221,22 @@ export async function decideRequest(actor: Actor, id: ObjectId, action: "approve
 /* ------------------------------ meal list / sheet ------------------------------ */
 
 export async function getMemberDays(actor: Actor, memberUid: string, month: string) {
+  const purged = await (await col<PurgedMonthDoc>("purged_months")).findOne({ month });
   const settings = await getSettings();
+  if (purged) {
+    const rep = await (await col<MonthlyReportDoc>("monthly_reports")).findOne({ month });
+    const mSnap = rep?.snapshot.members.find((m) => m.uid === memberUid);
+    return {
+      month,
+      finalized: true,
+      purged: true,
+      ratePoisha: purged.totals.ratePoisha,
+      days: [],
+      totalPointsH: mSnap?.pointsH ?? 0,
+      chargePoisha: mSnap?.chargePoisha ?? 0,
+      mealTotals: { breakfast: 0, lunch: 0, dinner: 0 },
+    };
+  }
   const ctx = await loadMonthContext(month, settings);
   const entries = await loadEntries(month, [memberUid]);
   const mm = memberMonth(ctx, entries.get(memberUid));
@@ -253,6 +275,25 @@ export interface SheetRow {
 
 export async function getMealSheet(month: string, onlyUid?: string, rateOverride?: RateOverride) {
   const settings = await getSettings();
+  const purged = !rateOverride ? await (await col<PurgedMonthDoc>("purged_months")).findOne({ month }) : null;
+  if (purged) {
+    const rep = await (await col<MonthlyReportDoc>("monthly_reports")).findOne({ month });
+    const members = rep?.snapshot.members ?? purged.memberClosing.map((m) => ({ uid: m.uid, name: m.name, pointsH: 0, chargePoisha: 0 }));
+    const filtered = onlyUid ? members.filter((m) => m.uid === onlyUid) : members;
+    return {
+      month,
+      days: [] as string[],
+      finalized: true,
+      purged: true,
+      purgedAt: purged.purgedAt,
+      ratePoisha: purged.totals.ratePoisha ?? rep?.snapshot.ratePoisha ?? null,
+      dateRates: rep?.snapshot.dateRates ?? {},
+      messName: settings.messName,
+      rows: filtered.map((m) => ({ uid: m.uid, name: m.name, cells: {}, totalPointsH: m.pointsH, chargePoisha: m.chargePoisha })),
+      totalPointsH: filtered.reduce((s, r) => s + r.pointsH, 0),
+      totalChargePoisha: filtered.reduce((s, r) => s + r.chargePoisha, 0),
+    };
+  }
   const ctx = await loadMonthContext(month, settings, rateOverride);
   const userQ = onlyUid ? { uid: onlyUid } : {};
   const users = await (await col<UserDoc>("users")).find(userQ).sort({ name: 1 }).limit(500).toArray();
@@ -278,6 +319,7 @@ export async function getMealSheet(month: string, onlyUid?: string, rateOverride
     month,
     days: ctx.days,
     finalized: ctx.finalized,
+    purged: false,
     ratePoisha: ctx.monthRate,
     dateRates: Object.fromEntries(ctx.dateRates),
     messName: settings.messName,
@@ -296,6 +338,7 @@ function toRow(u: UserDoc, rows: { date: string; flags: MealFlags; pointsH: numb
 /* ------------------------------ points configuration ------------------------------ */
 
 export async function setMonthlyPoints(actor: Actor, month: string, points: Partial<MealPoints>) {
+  await assertMonthNotPurged(month);
   if (await isFinalized(month)) throw new ApiError(409, "MONTH_FINALIZED", "Month is finalized. Reopen it first.");
   const c = await col<MonthlyMealSettingDoc>("monthly_meal_settings");
   const before = await c.findOne({ month });
@@ -305,6 +348,7 @@ export async function setMonthlyPoints(actor: Actor, month: string, points: Part
 }
 
 export async function setDailyPoints(actor: Actor, date: string, points: Partial<MealPoints> | null) {
+  await assertMonthNotPurged(date.slice(0, 7));
   if (await isFinalized(date.slice(0, 7))) throw new ApiError(409, "MONTH_FINALIZED", "Month is finalized. Reopen it first.");
   const c = await col<DailyMealSettingDoc>("daily_meal_settings");
   const before = await c.findOne({ date });
@@ -333,6 +377,7 @@ export async function getRates(month: string) {
 
 export async function setRate(actor: Actor, input: { month: string; ratePoisha: number; date?: string }) {
   if (input.date && input.date.slice(0, 7) !== input.month) throw new ApiError(400, "INVALID", "Date must belong to the month");
+  await assertMonthNotPurged(input.month);
   if (await isFinalized(input.month)) throw new ApiError(409, "MONTH_FINALIZED", "Month is finalized. Reopen it first.");
   const now = new Date();
   await withTx(async (session, db) => {
@@ -361,6 +406,7 @@ export async function previewRate(month: string, ratePoisha: number, date?: stri
 /* ------------------------------ finalize / reopen ------------------------------ */
 
 export async function finalizeMonth(actor: Actor, month: string) {
+  await assertMonthNotPurged(month);
   const settings = await getSettings();
   const today = todayInTz(settings.timezone);
   if (daysOfMonth(month).at(-1)! >= today) throw new ApiError(400, "MONTH_NOT_ENDED", "A month can be finalized only after it has ended");
@@ -392,6 +438,7 @@ export async function finalizeMonth(actor: Actor, month: string) {
 }
 
 export async function reopenMonth(actor: Actor, month: string, reason: string) {
+  await assertMonthNotPurged(month);
   await withTx(async (session, db) => {
     const reports = db.collection<MonthlyReportDoc>("monthly_reports");
     const rep = await reports.findOne({ month, status: "finalized" }, { session });

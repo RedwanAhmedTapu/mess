@@ -29,8 +29,15 @@ test("protected pages redirect anonymous visitors to login", async ({ page }) =>
 });
 
 test("APIs reject anonymous requests", async ({ request }) => {
-  for (const path of ["/api/me", "/api/payments", "/api/members", "/api/fund"]) {
+  for (const path of ["/api/me", "/api/payments", "/api/members", "/api/fund", "/api/pool", "/api/system/purge/preview", "/api/system/purge/backup?months=2026-08"]) {
     const res = await request.get(path);
+    expect(res.status(), path).toBe(401);
+    const body = await res.json();
+    expect(body.success).toBe(false);
+    expect(body.error.code).toBe("UNAUTHENTICATED");
+  }
+  for (const path of ["/api/system/purge", "/api/system/purge/continue?jobId=507f1f77bcf86cd799439011"]) {
+    const res = await request.post(path, { data: {} });
     expect(res.status(), path).toBe(401);
     const body = await res.json();
     expect(body.success).toBe(false);

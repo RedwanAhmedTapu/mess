@@ -3,12 +3,12 @@ import { col, withTx } from "@/lib/mongodb";
 import { ApiError } from "@/lib/api";
 import { audit, type Actor } from "@/services/audit";
 import { notify, flushEmails } from "@/services/notifications";
-import { postSourcedFundTx } from "@/services/fund";
 import { getSettings } from "@/services/settings";
 import { BAZAR_CATEGORIES, BAZAR_ITEMS } from "@/constants/bazar";
 import { itemTotal, purchaseStatus, qtyDifference, type PurchaseStatus } from "@/lib/domain/bazar";
 import { formatBdt } from "@/lib/domain/money";
 import { isStaff } from "@/lib/permissions";
+import { assertMonthNotPurged } from "@/lib/purge-guard";
 import type { BazarAssignmentDoc, BazarCategoryDoc, BazarItemDoc, BazarListDoc, BazarPurchaseDoc, UserDoc } from "@/models/types";
 
 /* ------------------------------ catalog ------------------------------ */
@@ -96,6 +96,7 @@ export interface CreateListInput {
 }
 
 export async function createList(actor: Actor, input: CreateListInput) {
+  await assertMonthNotPurged(input.shoppingDate.slice(0, 7));
   const ids = input.items.map((i) => i.itemId);
   if (new Set(ids).size !== ids.length) throw new ApiError(400, "DUPLICATE_ITEM", "An item appears twice in the list");
   const catalog = await (await col<BazarItemDoc>("bazar_items")).find({ _id: { $in: ids.map((i) => new ObjectId(i)) }, deleted: false, active: true }).toArray();
@@ -134,6 +135,8 @@ async function notifyAssignees(listId: ObjectId, date: string, assignments: { me
 }
 
 export async function publishList(actor: Actor, id: ObjectId) {
+  const pre = await (await col<BazarListDoc>("bazar_lists")).findOne({ _id: id }, { projection: { shoppingDate: 1 } });
+  if (pre) await assertMonthNotPurged(pre.shoppingDate.slice(0, 7));
   await withTx(async (session, db) => {
     const lists = db.collection<BazarListDoc>("bazar_lists");
     const l = await lists.findOneAndUpdate({ _id: id, status: "draft" }, { $set: { status: "published" } }, { session, returnDocument: "after" });
@@ -160,6 +163,11 @@ export interface PurchaseEntryInput {
 
 /** Only the assigned buyer can submit, once per assignment (atomic pending→submitted guard). */
 export async function submitPurchase(actor: Actor, assignmentId: ObjectId, entries: PurchaseEntryInput[]) {
+  const preAssign = await (await col<BazarAssignmentDoc>("bazar_assignments")).findOne({ _id: assignmentId }, { projection: { listId: 1 } });
+  if (preAssign) {
+    const preList = await (await col<BazarListDoc>("bazar_lists")).findOne({ _id: preAssign.listId }, { projection: { shoppingDate: 1 } });
+    if (preList) await assertMonthNotPurged(preList.shoppingDate.slice(0, 7));
+  }
   const out = await withTx(async (session, db) => {
     const assigns = db.collection<BazarAssignmentDoc>("bazar_assignments");
     const a = await assigns.findOneAndUpdate({ _id: assignmentId, memberUid: actor.uid, status: "pending" }, { $set: { status: "submitted", submittedAt: new Date() } }, { session, returnDocument: "after" });
@@ -222,14 +230,14 @@ export async function submitPurchase(actor: Actor, assignmentId: ObjectId, entri
 }
 
 export async function approveList(actor: Actor, id: ObjectId) {
+  const pre = await (await col<BazarListDoc>("bazar_lists")).findOne({ _id: id }, { projection: { shoppingDate: 1 } });
+  if (pre) await assertMonthNotPurged(pre.shoppingDate.slice(0, 7));
   const out = await withTx(async (session, db) => {
     const lists = db.collection<BazarListDoc>("bazar_lists");
     const l = await lists.findOneAndUpdate({ _id: id, status: "submitted" }, { $set: { status: "approved", approvedBy: actor.uid, approvedAt: new Date() } }, { session, returnDocument: "after" });
     if (!l) throw new ApiError(409, "NOT_APPROVABLE", "Only fully submitted lists can be approved");
     const total = l.totalPoisha ?? 0;
-    // one fund entry per list; unique sourceKey prevents double counting
-    if (total > 0)
-      await postSourcedFundTx(session, actor, { type: "bazar", direction: "out", amountPoisha: total, date: l.shoppingDate, category: "Bazar", description: `Bazar ${l.shoppingDate}`, sourceType: "bazar", sourceKey: `bazar:${id}` });
+    // Approved bazar is tracked in the derived Meal Pool (not the non-bazar Mess Fund).
     await audit(actor, { action: "bazar.approve", targetType: "bazar_list", targetId: String(id), after: { totalPoisha: total } }, session);
     for (const uid of l.assigneeUids)
       await notify({ userUid: uid, type: "bazar_approved", title: "Bazar approved", body: `Bazar for ${l.shoppingDate} was approved (${formatBdt(total)}).`, link: "/bazar", dedupeKey: `approved:${id}:${uid}` }, session);

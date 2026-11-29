@@ -10,6 +10,7 @@ const dict = {
   mealSheet: { en: "Meal Sheet", bn: "মিল শিট" },
   payments: { en: "Payments", bn: "পেমেন্ট" },
   bazar: { en: "Bazar", bn: "বাজার" },
+  pool: { en: "Meal Pool", bn: "মিল পুল" },
   fund: { en: "Mess Fund", bn: "মেস ফান্ড" },
   expenses: { en: "Expenses", bn: "খরচ" },
   members: { en: "Members", bn: "সদস্য" },
@@ -38,17 +39,28 @@ export type DictKey = keyof typeof dict;
 interface I18n {
   lang: Lang;
   setLang: (l: Lang) => void;
+  syncDefaultLang: (l: Lang) => void;
   t: (k: DictKey) => string;
+  tr: (en: string, bn: string) => string;
 }
 
-const Ctx = createContext<I18n>({ lang: "en", setLang: () => {}, t: (k) => dict[k].en });
+const Ctx = createContext<I18n>({
+  lang: "en",
+  setLang: () => {},
+  syncDefaultLang: () => {},
+  t: (k) => dict[k].en,
+  tr: (en) => en,
+});
 
 export function I18nProvider({ children }: { children: ReactNode }) {
   const [lang, setLangState] = useState<Lang>("en");
   useEffect(() => {
     try {
       const saved = localStorage.getItem("mess_lang");
-      if (saved === "bn" || saved === "en") setLangState(saved);
+      if (saved === "bn" || saved === "en") {
+        setLangState(saved);
+        document.documentElement.lang = saved;
+      }
     } catch {
       /* storage unavailable */
     }
@@ -62,7 +74,26 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     }
     document.documentElement.lang = l;
   }, []);
-  const value = useMemo<I18n>(() => ({ lang, setLang, t: (k) => dict[k][lang] }), [lang, setLang]);
+  const syncDefaultLang = useCallback((l: Lang) => {
+    try {
+      const saved = localStorage.getItem("mess_lang");
+      if (saved === "bn" || saved === "en") return;
+    } catch {
+      /* ignore */
+    }
+    setLangState(l);
+    document.documentElement.lang = l;
+  }, []);
+  const value = useMemo<I18n>(
+    () => ({
+      lang,
+      setLang,
+      syncDefaultLang,
+      t: (k) => dict[k][lang],
+      tr: (en, bn) => (lang === "bn" ? bn : en),
+    }),
+    [lang, setLang, syncDefaultLang],
+  );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

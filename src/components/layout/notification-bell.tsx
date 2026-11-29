@@ -24,7 +24,7 @@ export function NotificationBell() {
   const [open, setOpen] = useState(false);
   const qc = useQueryClient();
   const router = useRouter();
-  const { t } = useI18n();
+  const { t, tr } = useI18n();
   const q = useQuery({ queryKey: ["notifications"], queryFn: () => api<{ items: N[]; unread: number; total: number }>("/api/notifications?limit=15"), refetchInterval: 120_000, refetchOnWindowFocus: true });
   const read = useMutation({
     mutationFn: (body: { all: true } | { ids: string[] }) => api("/api/notifications/read", { method: "POST", body }),
@@ -50,9 +50,9 @@ export function NotificationBell() {
                 </button>
               </div>
               {q.isLoading ? (
-                <p className="p-4 text-sm text-muted">Loading…</p>
+                <p className="p-4 text-sm text-muted">{tr("Loading…", "লোড হচ্ছে…")}</p>
               ) : q.isError ? (
-                <p className="p-4 text-sm text-danger">Could not load notifications.</p>
+                <p className="p-4 text-sm text-danger">{tr("Could not load notifications.", "নোটিফিকেশন লোড করা যায়নি।")}</p>
               ) : q.data && q.data.items.length > 0 ? (
                 <ul>
                   {q.data.items.map((n) => (
@@ -73,10 +73,10 @@ export function NotificationBell() {
                   ))}
                 </ul>
               ) : (
-                <p className="p-6 text-center text-sm text-muted">No notifications yet</p>
+                <p className="p-6 text-center text-sm text-muted">{tr("No notifications yet", "এখনো কোনো নোটিফিকেশন নেই")}</p>
               )}
               <Link href="/history" onClick={() => setOpen(false)} className="block border-t border-border px-4 py-2 text-center text-xs font-medium text-primary">
-                View activity history
+                {tr("View activity history", "সব কার্যকলাপ দেখুন")}
               </Link>
             </motion.div>
           </>

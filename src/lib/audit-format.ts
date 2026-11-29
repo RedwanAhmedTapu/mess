@@ -1,5 +1,6 @@
 import { formatBdt } from "@/lib/domain/money";
 import { formatPoints } from "@/lib/domain/points";
+import type { Lang } from "@/lib/i18n";
 
 export type AuditCategory = "meal" | "payment" | "fund" | "bazar" | "month" | "member" | "settings" | "other";
 export type BadgeTone = "gray" | "orange" | "green" | "red" | "yellow" | "blue";
@@ -99,6 +100,54 @@ const FIELD_LABELS: Record<string, string> = {
   notes: "Notes",
 };
 
+const FIELD_LABELS_BN: Record<string, string> = {
+  breakfast: "সকালের নাস্তা",
+  lunch: "দুপুর",
+  dinner: "রাত",
+  amountPoisha: "পরিমাণ",
+  effectPoisha: "ব্যালেন্সে প্রভাব",
+  ratePoisha: "মিল রেট",
+  totalPoisha: "মোট পরিমাণ",
+  totalChargePoisha: "মোট মিল চার্জ",
+  totalPointsH: "মোট পয়েন্ট",
+  lowBalanceThresholdPoisha: "লো ব্যালেন্স সীমা",
+  method: "পেমেন্ট মাধ্যম",
+  reference: "রেফারেন্স",
+  date: "তারিখ",
+  shoppingDate: "বাজারের তারিখ",
+  paymentDate: "পেমেন্ট তারিখ",
+  direction: "দিক",
+  category: "খাত",
+  categorySlug: "খাত",
+  title: "শিরোনাম",
+  name: "নাম",
+  nameBn: "বাংলা নাম",
+  phone: "ফোন",
+  status: "অবস্থা",
+  active: "সক্রিয়",
+  defaultUnit: "ডিফল্ট একক",
+  items: "পণ্য",
+  assignees: "দায়িত্বপ্রাপ্ত",
+  members: "সদস্য",
+  bucket: "এন্ট্রির ধরন",
+  managerUid: "ম্যানেজার",
+  messName: "মেসের নাম",
+  currency: "মুদ্রা",
+  timezone: "টাইমজোন",
+  dateFormat: "তারিখের ধরন",
+  language: "ভাষা",
+  openDaysBefore: "শুরু (দিন আগে)",
+  openTime: "খোলার সময়",
+  closeTime: "বন্ধের সময়",
+  email: "ইমেইল সতর্কতা",
+  payment: "পেমেন্ট সতর্কতা",
+  bazar: "বাজার সতর্কতা",
+  mealOverride: "মিল পরিবর্তনের সতর্কতা",
+  lowBalance: "লো ব্যালেন্স সতর্কতা",
+  address: "ঠিকানা",
+  notes: "নোট",
+};
+
 const METHOD_LABELS: Record<string, string> = {
   cash: "Cash",
   bkash: "bKash",
@@ -122,8 +171,9 @@ export function fmtMonth(ym: string): string {
   return new Date(y, m - 1, 1).toLocaleDateString("en-GB", { month: "short", year: "numeric" });
 }
 
-function humanizeKey(key: string): string {
+function humanizeKey(key: string, lang: Lang): string {
   const leaf = key.split(".").pop() ?? key;
+  if (lang === "bn" && FIELD_LABELS_BN[leaf]) return FIELD_LABELS_BN[leaf];
   if (FIELD_LABELS[leaf]) return FIELD_LABELS[leaf];
   return leaf
     .replace(/([a-z])([A-Z])/g, "$1 $2")
@@ -198,94 +248,95 @@ function extractTargetLabel(entry: AuditEntry): string | undefined {
   return undefined;
 }
 
-function getActionMeta(entry: AuditEntry, subjectName?: string): { category: AuditCategory; tone: BadgeTone; title: string } {
-  const who = subjectName ?? "member";
+function getActionMeta(entry: AuditEntry, subjectName: string | undefined, lang: Lang): { category: AuditCategory; tone: BadgeTone; title: string } {
+  const tr = (en: string, bn: string) => (lang === "bn" ? bn : en);
+  const who = subjectName ?? tr("member", "সদস্য");
   const a = entry.action;
 
   switch (a) {
     case "meal.self_change":
-      return { category: "meal", tone: "orange", title: "Updated own meals" };
+      return { category: "meal", tone: "orange", title: tr("Updated own meals", "নিজের মিল পরিবর্তন করেছেন") };
     case "meal.manager_change":
       return {
         category: "meal",
         tone: "orange",
-        title: entry.subjectUid === entry.actorUid ? "Updated own meals" : `Updated meals for ${who}`,
+        title: entry.subjectUid === entry.actorUid ? tr("Updated own meals", "নিজের মিল পরিবর্তন করেছেন") : tr(`Updated meals for ${who}`, `${who}-এর মিল পরিবর্তন করেছেন`),
       };
     case "meal.exception_request":
-      return { category: "meal", tone: "yellow", title: "Requested a meal exception" };
+      return { category: "meal", tone: "yellow", title: tr("Requested a meal exception", "মিল পরিবর্তনের অনুরোধ করেছেন") };
     case "meal.exception_approve":
-      return { category: "meal", tone: "green", title: `Approved meal request for ${who}` };
+      return { category: "meal", tone: "green", title: tr(`Approved meal request for ${who}`, `${who}-এর মিল অনুরোধ অনুমোদন করেছেন`) };
     case "meal.exception_reject":
-      return { category: "meal", tone: "red", title: `Rejected meal request for ${who}` };
+      return { category: "meal", tone: "red", title: tr(`Rejected meal request for ${who}`, `${who}-এর মিল অনুরোধ বাতিল করেছেন`) };
     case "meal_points.monthly":
-      return { category: "meal", tone: "orange", title: "Updated monthly meal points" };
+      return { category: "meal", tone: "orange", title: tr("Updated monthly meal points", "মাসিক মিল পয়েন্ট আপডেট করেছেন") };
     case "meal_points.daily":
-      return { category: "meal", tone: "orange", title: "Updated daily meal points" };
+      return { category: "meal", tone: "orange", title: tr("Updated daily meal points", "দৈনিক মিল পয়েন্ট আপডেট করেছেন") };
     case "meal_rate.set":
-      return { category: "meal", tone: "blue", title: "Updated monthly meal rate" };
+      return { category: "meal", tone: "blue", title: tr("Updated monthly meal rate", "মাসিক মিল রেট আপডেট করেছেন") };
     case "meal_rate.date_set":
-      return { category: "meal", tone: "blue", title: "Updated date-specific meal rate" };
+      return { category: "meal", tone: "blue", title: tr("Updated date-specific meal rate", "নির্দিষ্ট তারিখের মিল রেট আপডেট করেছেন") };
 
     case "ledger.deposit":
-      return { category: "payment", tone: "green", title: `Recorded deposit for ${who}` };
+      return { category: "payment", tone: "green", title: tr(`Recorded deposit for ${who}`, `${who}-এর জমা রেকর্ড করেছেন`) };
     case "ledger.refund":
-      return { category: "payment", tone: "yellow", title: `Issued refund for ${who}` };
+      return { category: "payment", tone: "yellow", title: tr(`Issued refund for ${who}`, `${who}-কে রিফান্ড দিয়েছেন`) };
     case "ledger.due":
-      return { category: "payment", tone: "red", title: `Added due for ${who}` };
+      return { category: "payment", tone: "red", title: tr(`Added due for ${who}`, `${who}-এর ওপর বকেয়া যোগ করেছেন`) };
     case "ledger.adjustment":
-      return { category: "payment", tone: "blue", title: `Adjusted balance for ${who}` };
+      return { category: "payment", tone: "blue", title: tr(`Adjusted balance for ${who}`, `${who}-এর ব্যালেন্স সমন্বয় করেছেন`) };
     case "ledger.reverse":
-      return { category: "payment", tone: "red", title: `Reversed ledger entry for ${who}` };
+      return { category: "payment", tone: "red", title: tr(`Reversed ledger entry for ${who}`, `${who}-এর লেজার এন্ট্রি বাতিল করেছেন`) };
 
     case "fund.contribution":
-      return { category: "fund", tone: "green", title: "Added mess fund contribution" };
+      return { category: "fund", tone: "green", title: tr("Added mess fund contribution", "মেস ফান্ডে জমা যোগ করেছেন") };
     case "fund.transfer":
-      return { category: "fund", tone: "blue", title: "Recorded fund transfer" };
+      return { category: "fund", tone: "blue", title: tr("Recorded fund transfer", "ফান্ড ট্রান্সফার রেকর্ড করেছেন") };
     case "fund.other_income":
-      return { category: "fund", tone: "green", title: "Recorded other fund income" };
+      return { category: "fund", tone: "green", title: tr("Recorded other fund income", "ফান্ডের অন্যান্য আয় যোগ করেছেন") };
     case "fund.other_expense":
-      return { category: "fund", tone: "yellow", title: "Recorded other fund expense" };
+      return { category: "fund", tone: "yellow", title: tr("Recorded other fund expense", "ফান্ডের অন্যান্য খরচ যোগ করেছেন") };
     case "expense.create":
-      return { category: "fund", tone: "yellow", title: "Recorded mess expense" };
+      return { category: "fund", tone: "yellow", title: tr("Recorded mess expense", "মেসের খরচ রেকর্ড করেছেন") };
     case "expense.void":
-      return { category: "fund", tone: "red", title: "Voided mess expense" };
+      return { category: "fund", tone: "red", title: tr("Voided mess expense", "মেসের খরচ বাতিল করেছেন") };
 
     case "bazar.category_create":
-      return { category: "bazar", tone: "blue", title: "Created bazar category" };
+      return { category: "bazar", tone: "blue", title: tr("Created bazar category", "বাজারের নতুন ধরন তৈরি করেছেন") };
     case "bazar.item_create":
-      return { category: "bazar", tone: "green", title: "Added bazar item" };
+      return { category: "bazar", tone: "green", title: tr("Added bazar item", "বাজারে নতুন পণ্য যোগ করেছেন") };
     case "bazar.item_update":
-      return { category: "bazar", tone: "blue", title: "Updated bazar item" };
+      return { category: "bazar", tone: "blue", title: tr("Updated bazar item", "বাজারের পণ্য আপডেট করেছেন") };
     case "bazar.item_delete":
     case "bazar.item_soft_delete":
-      return { category: "bazar", tone: "red", title: "Removed bazar item" };
+      return { category: "bazar", tone: "red", title: tr("Removed bazar item", "বাজারের পণ্য সরিয়েছেন") };
     case "bazar.list_create":
-      return { category: "bazar", tone: "gray", title: "Created bazar list" };
+      return { category: "bazar", tone: "gray", title: tr("Created bazar list", "বাজারের তালিকা তৈরি করেছেন") };
     case "bazar.list_publish":
-      return { category: "bazar", tone: "orange", title: "Published bazar list" };
+      return { category: "bazar", tone: "orange", title: tr("Published bazar list", "বাজারের তালিকা প্রকাশ করেছেন") };
     case "bazar.purchase_submit":
-      return { category: "bazar", tone: "blue", title: "Submitted bazar purchases" };
+      return { category: "bazar", tone: "blue", title: tr("Submitted bazar purchases", "বাজারের ক্রয় হিসাব জমা দিয়েছেন") };
     case "bazar.approve":
-      return { category: "bazar", tone: "green", title: "Approved bazar list" };
+      return { category: "bazar", tone: "green", title: tr("Approved bazar list", "বাজার অনুমোদন করেছেন") };
 
     case "month.finalize":
-      return { category: "month", tone: "green", title: "Finalized monthly meal sheet" };
+      return { category: "month", tone: "green", title: tr("Finalized monthly meal sheet", "মাসিক মিল শিট চূড়ান্ত করেছেন") };
     case "month.reopen":
-      return { category: "month", tone: "yellow", title: "Reopened monthly meal sheet" };
+      return { category: "month", tone: "yellow", title: tr("Reopened monthly meal sheet", "মাসিক মিল শিট পুনরায় খুলেছেন") };
 
     case "member.active":
-      return { category: "member", tone: "green", title: `Activated ${who}` };
+      return { category: "member", tone: "green", title: tr(`Activated ${who}`, `${who}-কে সক্রিয় করেছেন`) };
     case "member.suspended":
-      return { category: "member", tone: "red", title: `Suspended ${who}` };
+      return { category: "member", tone: "red", title: tr(`Suspended ${who}`, `${who}-কে স্থগিত করেছেন`) };
     case "member.profile_update":
-      return { category: "member", tone: "blue", title: `Updated profile for ${who}` };
+      return { category: "member", tone: "blue", title: tr(`Updated profile for ${who}`, `${who}-এর প্রোফাইল আপডেট করেছেন`) };
     case "manager.appoint":
-      return { category: "member", tone: "orange", title: `Appointed ${who} as Manager` };
+      return { category: "member", tone: "orange", title: tr(`Appointed ${who} as Manager`, `${who}-কে ম্যানেজার নিয়োগ দিয়েছেন`) };
     case "manager.remove":
-      return { category: "member", tone: "yellow", title: "Removed Manager role" };
+      return { category: "member", tone: "yellow", title: tr("Removed Manager role", "ম্যানেজার দায়িত্ব সরিয়েছেন") };
 
     case "settings.update":
-      return { category: "settings", tone: "gray", title: "Updated mess settings" };
+      return { category: "settings", tone: "gray", title: tr("Updated mess settings", "মেসের সেটিংস আপডেট করেছেন") };
 
     default: {
       const cat: AuditCategory = a.startsWith("meal")
@@ -438,9 +489,9 @@ function buildHighlights(entry: AuditEntry, resolveMember: MemberResolver): Audi
   return highlights;
 }
 
-export function formatAuditEntry(entry: AuditEntry, resolveMember: MemberResolver): FormattedAudit {
+export function formatAuditEntry(entry: AuditEntry, resolveMember: MemberResolver, lang: Lang = "en"): FormattedAudit {
   const subjectName = entry.subjectUid ? (resolveMember(entry.subjectUid) ?? entry.subjectUid) : undefined;
-  const meta = getActionMeta(entry, subjectName);
+  const meta = getActionMeta(entry, subjectName, lang);
   const targetLabel = extractTargetLabel(entry);
   const highlights = buildHighlights(entry, resolveMember);
 
@@ -458,7 +509,7 @@ export function formatAuditEntry(entry: AuditEntry, resolveMember: MemberResolve
     const aStr = hasAfter ? formatFieldValue(key, flatAfter[key], entry.action, resolveMember) : undefined;
     const changed = hasBefore && hasAfter ? bStr !== aStr : true;
     changes.push({
-      label: key.startsWith("dateRates.") ? `Rate (${fmtShortDate(key.slice("dateRates.".length))})` : humanizeKey(key),
+      label: key.startsWith("dateRates.") ? `${lang === "bn" ? "রেট" : "Rate"} (${fmtShortDate(key.slice("dateRates.".length))})` : humanizeKey(key, lang),
       before: bStr,
       after: aStr,
       changed,

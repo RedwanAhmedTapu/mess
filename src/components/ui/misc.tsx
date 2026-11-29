@@ -5,6 +5,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { AlertCircle, Inbox } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 const badge = cva("inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium", {
@@ -57,13 +58,14 @@ export function Empty({ title, hint, action }: { title: string; hint?: string; a
 }
 
 export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  const { tr } = useI18n();
   return (
     <div role="alert" className="flex flex-col items-center gap-2 rounded-2xl border border-red-200 bg-red-50 p-6 text-center">
       <AlertCircle className="h-6 w-6 text-danger" aria-hidden />
       <p className="text-sm text-red-800">{message}</p>
       {onRetry && (
         <Button variant="outline" size="sm" onClick={onRetry}>
-          Try again
+          {tr("Try again", "আবার চেষ্টা করুন")}
         </Button>
       )}
     </div>
@@ -97,19 +99,20 @@ export function PageHeader({ title, subtitle, actions }: { title: string; subtit
 }
 
 export function Pager({ page, total, limit, onPage }: { page: number; total: number; limit: number; onPage: (p: number) => void }) {
+  const { tr } = useI18n();
   const pages = Math.max(1, Math.ceil(total / limit));
   if (pages <= 1) return null;
   return (
     <div className="flex items-center justify-between gap-2 pt-3 text-sm">
       <span className="text-muted">
-        Page {page} of {pages}
+        {tr(`Page ${page} of ${pages}`, `পৃষ্ঠা ${page} / ${pages}`)}
       </span>
       <div className="flex gap-2">
         <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => onPage(page - 1)}>
-          Prev
+          {tr("Prev", "আগের")}
         </Button>
         <Button variant="outline" size="sm" disabled={page >= pages} onClick={() => onPage(page + 1)}>
-          Next
+          {tr("Next", "পরের")}
         </Button>
       </div>
     </div>

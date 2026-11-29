@@ -99,9 +99,13 @@ Atlas M0 has no automated backups. Periodically run `mongodump --uri "$MONGODB_U
 - **Balance** = deposits + refunds + adjustments − other dues − meal charges. Finalized months use frozen summaries; open months are a live estimate (the current month counts days up to today).
 - **Cutoff** (default: opens previous day 21:00, closes 06:00, `Asia/Dhaka`) is enforced on the server for every date in a bulk change. Outside the window members can only *request* an exception; the Manager can override with a mandatory reason. Finalized months are locked until reopened (reason + audit).
 - **Payments / expenses / fund** are append-only: corrections are reversals/voids, never edits. Every money-creating request carries a `clientRequestId`, so double-clicks never create duplicates.
-- **Bazar approval** posts exactly one fund transaction (unique `sourceKey`), so a bazar is never counted twice.
+- **Two separate money pools:**
+  - **Meal Pool** (derived view, never duplicated): **IN** = non-reversed member deposits (`member_payments`); **OUT** = approved bazar lists (`bazar_lists` with `status: "approved"`). Carries over cumulatively across months (`remaining = carryOver + depositsThisMonth − approvedBazarThisMonth`). Suggests the final monthly meal rate as `round-half-up(approvedBazar × 100 / totalPointsHundredths)`.
+  - **Mess Fund** (non-bazar only): **IN** = opening balance, separate fund contributions, and general income; **OUT** = non-bazar expenses (utilities, rent, repairs, etc.). Member deposits do not flow into the Mess Fund, and bazar approval deducts from the Meal Pool only (never creating a `fund_transactions` entry). Legacy `bazar` rows in `fund_transactions` are excluded from the fund summary/ledger and can be marked `legacy: true` via `npx tsx scripts/migrate-bazar-fund.ts --apply`.
+- **Bazar approval** marks the list `approved` once and counts it exactly once in the Meal Pool by list `_id`.
 - **Roles** are derived on the server (`ROOT_ADMIN_UID` env, or the manager stored in settings); nothing the browser sends can change a role.
-- **Audit log** is append-only (no update/delete code path); secrets are redacted.
+- **Audit log** is append-only (no update/delete code path, except updating the data.purge job entry status and optional Root-only month purge); secrets are redacted.
+- **Data cleanup (Root Admin only):** Finalized months strictly older than the previous month (MIN_KEEP_MONTHS = 2) with no pending bazar lists or meal requests can be purged in **Reports -> Data cleanup** after downloading a mandatory gzip backup (.json.gz). Before deletion, each member balance, the Meal Pool closing balance, and the Mess Fund month net are folded into single archive entries so all balances remain exact, and post-purge verification checks every balance to 0 poisha difference. Purged months remain read-only summaries in monthly_reports and purged_months.
 - **Notifications** are stored in the same transaction as the financial change; emails are sent after commit and retried on failure.
 
 ## 5. Known limits
@@ -110,5 +114,13 @@ Atlas M0 has no automated backups. Periodically run `mongodump --uri "$MONGODB_U
 - The rate limiter is per serverless instance (best effort, no Redis by design).
 - Low-balance alerts fire after financial changes and in the daily cron, once per level per member per month.
 - Multi-document transactions require a replica set (Atlas M0 is one). A standalone local `mongod` will not work for payments, bazar and manager changes.
-#   m e s s  
- 
+
+## 6. Freeing database space
+
+MongoDB Atlas M0 provides 512 MB of storage. When usage grows:
+
+1. Open **Reports -> Data cleanup** (visible only to the **Root Admin**).
+2. Review eligible months (finalized, strictly older than the current and previous month, with no draft/published/submitted bazar lists or pending meal requests).
+3. Click **Step 1: Download backup** to export a gzip-compressed JSON archive (Mess_Backup_<months>.json.gz). Keep this file safe — the app issues a 30-minute backup token when streaming finishes, but cannot verify where you saved the file.
+4. Click **Step 2: Delete selected months**, enter a reason, optionally choose whether to also delete audit logs from those months (default OFF), and type the exact confirmation phrase (DELETE YYYY-MM, ...).
+5. The cleanup folds each month into single archive entries for member balances, Meal Pool carry-over, and Mess Fund (note: per-category fund/expense history for purged months is no longer available), deletes detailed records in resumable chunks, and verifies all balances match before marking the month complete.

@@ -2,6 +2,7 @@ import { col } from "@/lib/mongodb";
 import { getSettings } from "@/services/settings";
 import { computeBalances } from "@/services/accounting";
 import { fundSummary } from "@/services/fund";
+import { mealPoolSummary } from "@/services/pool";
 import { getStorageInfo } from "@/services/storage";
 import { getManagerInfo } from "@/services/users";
 import { myAssignments } from "@/services/bazar";
@@ -45,12 +46,13 @@ export async function dashboardFor(actor: Actor) {
   const ctx = await loadMonthContext(month, settings);
 
   if (!isStaff(actor.role)) {
-    const [balances, ents, payments, assignments, activity] = await Promise.all([
+    const [balances, ents, payments, assignments, activity, pool] = await Promise.all([
       computeBalances([actor.uid]),
       loadEntries(month, [actor.uid]),
       (await col<PaymentDoc>("member_payments")).find({ memberUid: actor.uid }).sort({ paymentDate: -1, createdAt: -1 }).limit(5).toArray(),
       myAssignments(actor.uid),
       (await col<AuditDoc>("audit_logs")).find({ subjectUid: actor.uid, action: { $regex: "^meal\\." } }).sort({ createdAt: -1 }).limit(6).toArray(),
+      mealPoolSummary(month),
     ]);
     const user = await (await col<UserDoc>("users")).findOne({ uid: actor.uid });
     const mm = memberMonth(ctx, ents.get(actor.uid), { from: user ? userJoinDate(user, tz) : undefined, upTo: today });
@@ -63,6 +65,14 @@ export async function dashboardFor(actor: Actor) {
       mealTotals: mm.mealTotals,
       balance: bal ?? null,
       thresholdPoisha: settings.lowBalanceThresholdPoisha,
+      pool: {
+        month: pool.month,
+        carryOverPoisha: pool.carryOverPoisha,
+        depositsPoisha: pool.depositsPoisha,
+        bazarPoisha: pool.bazarPoisha,
+        remainingPoisha: pool.remainingPoisha,
+        suggestedRate: pool.suggestedRate,
+      },
       recentPayments: payments,
       pendingAssignments: (assignments as { status: string }[]).filter((a) => a.status === "pending"),
       recentActivity: activity,
@@ -71,10 +81,11 @@ export async function dashboardFor(actor: Actor) {
 
   const users = await (await col<UserDoc>("users")).find({}).limit(500).toArray();
   const dates = Array.from({ length: 14 }, (_, i) => shift(today, i - 13));
-  const [trend, balances, fund, recentPayments, recentExpenses, todaysBazar, upcoming, activity, pendingAssign] = await Promise.all([
+  const [trend, balances, fund, pool, recentPayments, recentExpenses, todaysBazar, upcoming, activity, pendingAssign] = await Promise.all([
     dayTotals(dates, users),
     computeBalances(),
     fundSummary(month),
+    mealPoolSummary(month),
     (await col<PaymentDoc>("member_payments")).find({}).sort({ createdAt: -1 }).limit(5).toArray(),
     (await col<ExpenseDoc>("expenses")).find({ voided: false }).sort({ createdAt: -1 }).limit(5).toArray(),
     (await col<BazarListDoc>("bazar_lists")).find({ shoppingDate: today, status: { $ne: "draft" } }).toArray(),
@@ -96,6 +107,14 @@ export async function dashboardFor(actor: Actor) {
     totalChargesPoisha: balances.reduce((s, b) => s + b.chargesPoisha, 0),
     outstandingDuesPoisha: balances.filter((b) => b.balancePoisha < 0).reduce((s, b) => s - b.balancePoisha, 0),
     fundAvailablePoisha: fund.availablePoisha,
+    pool: {
+      month: pool.month,
+      carryOverPoisha: pool.carryOverPoisha,
+      depositsPoisha: pool.depositsPoisha,
+      bazarPoisha: pool.bazarPoisha,
+      remainingPoisha: pool.remainingPoisha,
+      suggestedRate: pool.suggestedRate,
+    },
     todayBazarPoisha: todaysBazar.reduce((s, l) => s + (l.totalPoisha ?? 0), 0),
     pendingAssignments: pendingAssign,
     mealTrend: trend,

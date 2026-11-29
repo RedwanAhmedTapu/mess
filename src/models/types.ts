@@ -131,6 +131,8 @@ export interface MonthlyReportDoc {
   reopenedAt?: Date;
   reopenedBy?: string;
   reopenReason?: string;
+  purged?: boolean;
+  purgedAt?: Date;
 }
 
 export interface MonthlySummaryDoc {
@@ -187,6 +189,9 @@ export interface FundTxDoc {
   attachmentRef?: string;
   sourceType?: "expense" | "bazar" | "manual";
   sourceKey?: string;
+  legacy?: boolean;
+  legacyReason?: string;
+  legacyAt?: Date;
   clientRequestId?: string;
   createdAt: Date;
   createdBy: string;
@@ -312,4 +317,70 @@ export interface AuditDoc {
   reason?: string;
   ip?: string;
   createdAt: Date;
+}
+
+export interface PurgedMonthDoc {
+  _id: ObjectId;
+  month: string;
+  purgedAt: Date;
+  purgedBy: string;
+  reason: string;
+  counts: Record<string, number>;
+  totals: {
+    depositsPoisha: number;
+    refundsPoisha: number;
+    duesPoisha: number;
+    adjustmentsPoisha: number;
+    chargesPoisha: number;
+    bazarApprovedPoisha: number;
+    fundInPoisha: number;
+    fundOutPoisha: number;
+    ratePoisha: number | null;
+    totalPointsH: number;
+    managerUid: string | null;
+    managerName: string | null;
+  };
+  memberClosing: { uid: string; name: string; netPoisha: number }[];
+  poolRemainingPoisha: number;
+  incomplete?: boolean;
+}
+
+export interface PurgeTokenDoc {
+  _id: ObjectId;
+  tokenHash: string;
+  months: string[];
+  uid: string;
+  ready: boolean;
+  createdAt: Date;
+  expiresAt: Date;
+  usedAt?: Date;
+}
+
+export interface PurgeJobDoc {
+  _id: ObjectId;
+  months: string[];
+  reason: string;
+  alsoDeleteAudit: boolean;
+  status: "running" | "done" | "failed";
+  actorUid: string;
+  actorName: string;
+  auditId?: ObjectId;
+  foldedMonths: string[];
+  preCheck: {
+    balances: Record<string, number>;
+    poolRemainingPoisha: number;
+    fundAvailablePoisha: number;
+  };
+  postCheck?: {
+    verified: boolean;
+    balancesMatch: boolean;
+    poolMatch: boolean;
+    fundMatch: boolean;
+  };
+  progress: Record<string, Record<string, number>>;
+  totalDeleted: number;
+  error?: string;
+  createdAt: Date;
+  updatedAt: Date;
+  completedAt?: Date;
 }

@@ -11,8 +11,29 @@ vi.mock("@/lib/env", () => ({
   env: () => ({ ROOT_ADMIN_UID: "root-uid", ROOT_ADMIN_EMAIL: "root@example.com" }),
 }));
 
+vi.mock("@/services/pool", () => ({
+  mealPoolSummary: async (month: string) => ({
+    month,
+    carryOverPoisha: 0,
+    depositsPoisha: 100_000,
+    bazarPoisha: 60_000,
+    remainingPoisha: 40_000,
+    totalPointsH: 2000,
+    suggestedRate: 3000,
+    series: [],
+    deposits: [],
+    approvedBazars: [],
+    legacyBazarHistory: [],
+  }),
+}));
+
 import { route } from "@/lib/api";
 import { can, PERMISSIONS, type Permission } from "@/lib/permissions";
+import * as poolRoute from "@/app/api/pool/route";
+import * as purgePreviewRoute from "@/app/api/system/purge/preview/route";
+import * as purgeBackupRoute from "@/app/api/system/purge/backup/route";
+import * as purgeRoute from "@/app/api/system/purge/route";
+import * as purgeContinueRoute from "@/app/api/system/purge/continue/route";
 
 function req(method = "POST", body: unknown = {}, headers: Record<string, string> = {}): NextRequest {
   const url = "http://localhost:3000/api/test";
@@ -118,5 +139,53 @@ describe("role derivation (server-side only)", () => {
     expect(deriveRole("m2", "m@x.com", "m1")).toBe("member");
     // a manager can never be turned into root by settings
     expect(deriveRole("m1", "m@x.com", "root-uid")).toBe("member");
+  });
+});
+
+describe("/api/pool authorization", () => {
+  it("rejects anonymous callers with 401", async () => {
+    const res = await poolRoute.GET(Object.assign(new Request("http://localhost:3000/api/pool?month=2026-11", { headers: { host: "localhost:3000" } }), { nextUrl: new URL("http://localhost:3000/api/pool?month=2026-11") }) as unknown as NextRequest, RC);
+    expect(res.status).toBe(401);
+    expect((await res.json()).error.code).toBe("UNAUTHENTICATED");
+  });
+
+  it("allows verified members to read /api/pool and exposes no write handlers", async () => {
+    state.user = { uid: "m1", email: "m@x.com", name: "M", status: "active", role: "member" };
+    const res = await poolRoute.GET(Object.assign(new Request("http://localhost:3000/api/pool?month=2026-11", { headers: { host: "localhost:3000" } }), { nextUrl: new URL("http://localhost:3000/api/pool?month=2026-11") }) as unknown as NextRequest, RC);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.success).toBe(true);
+    expect(body.data.remainingPoisha).toBe(40_000);
+    expect((poolRoute as Record<string, unknown>).POST).toBeUndefined();
+    expect((poolRoute as Record<string, unknown>).PUT).toBeUndefined();
+    expect((poolRoute as Record<string, unknown>).PATCH).toBeUndefined();
+    expect((poolRoute as Record<string, unknown>).DELETE).toBeUndefined();
+  });
+});
+
+describe("/api/system/purge authorization & validation", () => {
+  it("rejects anonymous callers with 401 on every purge endpoint", async () => {
+    const r1 = await purgePreviewRoute.GET(req("GET"), RC);
+    const r2 = await purgeBackupRoute.GET(Object.assign(new Request("http://localhost:3000/api/system/purge/backup?months=2026-08", { headers: { host: "localhost:3000" } }), { nextUrl: new URL("http://localhost:3000/api/system/purge/backup?months=2026-08") }) as unknown as NextRequest, RC);
+    const r3 = await purgeRoute.POST(req("POST", { months: ["2026-08"], reason: "cleanup", confirmText: "DELETE 2026-08", backupToken: "x".repeat(20) }), RC);
+    const r4 = await purgeContinueRoute.POST(Object.assign(new Request("http://localhost:3000/api/system/purge/continue?jobId=507f1f77bcf86cd799439011", { method: "POST", headers: { "content-type": "application/json", host: "localhost:3000" }, body: "{}" }), { nextUrl: new URL("http://localhost:3000/api/system/purge/continue?jobId=507f1f77bcf86cd799439011") }) as unknown as NextRequest, RC);
+    for (const r of [r1, r2, r3, r4]) {
+      expect(r.status).toBe(401);
+      expect((await r.json()).error.code).toBe("UNAUTHENTICATED");
+    }
+  });
+
+  it("blocks member and manager with 403 on every purge endpoint", async () => {
+    for (const role of ["member", "manager"] as const) {
+      state.user = { uid: "u1", email: "u@x.com", name: "U", status: "active", role };
+      const r1 = await purgePreviewRoute.GET(req("GET"), RC);
+      const r2 = await purgeBackupRoute.GET(Object.assign(new Request("http://localhost:3000/api/system/purge/backup?months=2026-08", { headers: { host: "localhost:3000" } }), { nextUrl: new URL("http://localhost:3000/api/system/purge/backup?months=2026-08") }) as unknown as NextRequest, RC);
+      const r3 = await purgeRoute.POST(req("POST", { months: ["2026-08"], reason: "cleanup", confirmText: "DELETE 2026-08", backupToken: "x".repeat(20) }), RC);
+      const r4 = await purgeContinueRoute.POST(Object.assign(new Request("http://localhost:3000/api/system/purge/continue?jobId=507f1f77bcf86cd799439011", { method: "POST", headers: { "content-type": "application/json", host: "localhost:3000" }, body: "{}" }), { nextUrl: new URL("http://localhost:3000/api/system/purge/continue?jobId=507f1f77bcf86cd799439011") }) as unknown as NextRequest, RC);
+      for (const r of [r1, r2, r3, r4]) {
+        expect(r.status).toBe(403);
+        expect((await r.json()).error.code).toBe("FORBIDDEN");
+      }
+    }
   });
 });
