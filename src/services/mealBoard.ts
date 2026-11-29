@@ -1,9 +1,16 @@
 import { col } from "@/lib/mongodb";
 import { getSettings } from "@/services/settings";
-import { effectiveFlags, loadEntries, loadMonthContext, userJoinDate } from "@/services/mealCalc";
+import { effectiveFlags, userJoinDate } from "@/services/mealCalc";
 import { todayInTz, windowStatus } from "@/lib/domain/cutoff";
+import { resolvePoints } from "@/lib/domain/points";
 import { buildMealBoard, type MealBoardData } from "@/lib/domain/mealBoard";
-import type { PurgedMonthDoc, UserDoc } from "@/models/types";
+import type {
+  DailyMealSettingDoc,
+  MealEntryDoc,
+  MonthlyMealSettingDoc,
+  PurgedMonthDoc,
+  UserDoc,
+} from "@/models/types";
 
 export interface MealBoardResponse extends MealBoardData {
   purged: boolean;
@@ -11,16 +18,21 @@ export interface MealBoardResponse extends MealBoardData {
 }
 
 /**
- * Builds the Daily Meal Board for `month` (YYYY-MM).
- * Uses at most one query for active users, one for meal_entries (via loadEntries), and one month context.
+ * Builds the Daily Meal Board strictly for the current date (`today` in mess timezone).
+ * Reads only today's meal_entries and daily_meal_settings (plus monthly_meal_settings and active users).
  * Exposes ONLY uid and name per member (never email, phone, or balance).
  */
-export async function getMealBoard(month: string): Promise<MealBoardResponse> {
+export async function getMealBoard(): Promise<MealBoardResponse> {
   const settings = await getSettings();
   const tz = settings.timezone;
-  const today = todayInTz(tz);
+  const now = new Date();
+  const today = todayInTz(tz, now);
+  const month = today.slice(0, 7);
 
-  const purged = await (await col<PurgedMonthDoc>("purged_months")).findOne({ month }, { projection: { month: 1, totals: 1 } });
+  const purged = await (await col<PurgedMonthDoc>("purged_months")).findOne(
+    { month },
+    { projection: { month: 1, totals: 1 } },
+  );
   if (purged) {
     return {
       month,
@@ -36,30 +48,35 @@ export async function getMealBoard(month: string): Promise<MealBoardResponse> {
     };
   }
 
-  const [ctx, users, entries] = await Promise.all([
-    loadMonthContext(month, settings),
+  const [monthly, daily, users, entries] = await Promise.all([
+    (await col<MonthlyMealSettingDoc>("monthly_meal_settings")).findOne({ month }),
+    (await col<DailyMealSettingDoc>("daily_meal_settings")).findOne({ date: today }),
     (await col<UserDoc>("users"))
       .find({ status: "active" }, { projection: { uid: 1, name: 1, createdAt: 1 } })
       .sort({ name: 1 })
       .limit(500)
       .toArray(),
-    loadEntries(month),
+    (await col<MealEntryDoc>("meal_entries")).find({ date: today }).toArray(),
   ]);
 
-  const now = new Date();
+  const entryByUid = new Map(entries.map((e) => [e.memberUid, e]));
+  const points = resolvePoints(settings.points, monthly?.points, daily?.points);
+
   const board = buildMealBoard({
     month,
-    days: ctx.days.map((date) => ({
-      date,
-      status: windowStatus(now, date, tz, settings.cutoff),
-      points: ctx.pointsByDate.get(date)!,
-    })),
+    days: [
+      {
+        date: today,
+        status: windowStatus(now, today, tz, settings.cutoff),
+        points,
+      },
+    ],
     members: users.map((u) => ({
       uid: u.uid,
       name: u.name,
       joinDate: userJoinDate(u, tz),
     })),
-    resolveFlags: (uid, date) => effectiveFlags(entries.get(uid)?.get(date), settings.defaultMeal),
+    resolveFlags: (uid) => effectiveFlags(entryByUid.get(uid), settings.defaultMeal),
   });
 
   return {

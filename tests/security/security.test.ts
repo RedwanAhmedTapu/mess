@@ -28,13 +28,13 @@ vi.mock("@/services/pool", () => ({
 }));
 
 vi.mock("@/services/mealBoard", () => ({
-  getMealBoard: async (month: string) => ({
-    month,
+  getMealBoard: async () => ({
+    month: "2026-11",
     purged: false,
-    today: "2026-11-15",
+    today: "2026-11-29",
     days: [
       {
-        date: "2026-11-15",
+        date: "2026-11-29",
         status: "open" as const,
         points: { breakfast: 50, lunch: 100, dinner: 100 },
         meals: {
@@ -237,6 +237,7 @@ describe("/api/meal-board authorization & privacy", () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.success).toBe(true);
+    expect(body.data.days).toHaveLength(1);
     const serialized = JSON.stringify(body.data);
     expect(serialized).not.toContain("email");
     expect(serialized).not.toContain("phone");
