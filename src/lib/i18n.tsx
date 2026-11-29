@@ -7,6 +7,7 @@ export type Lang = "en" | "bn";
 const dict = {
   dashboard: { en: "Dashboard", bn: "ড্যাশবোর্ড" },
   meals: { en: "My Meals", bn: "আমার মিল" },
+  mealBoard: { en: "Meal Board", bn: "মিল বোর্ড" },
   mealSheet: { en: "Meal Sheet", bn: "মিল শিট" },
   payments: { en: "Payments", bn: "পেমেন্ট" },
   bazar: { en: "Bazar", bn: "বাজার" },

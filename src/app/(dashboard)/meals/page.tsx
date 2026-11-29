@@ -70,6 +70,7 @@ export default function MealsPage() {
 
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["meals"] });
+    void qc.invalidateQueries({ queryKey: ["meal-board"] });
     void qc.invalidateQueries({ queryKey: ["dashboard"] });
     void qc.invalidateQueries({ queryKey: ["meal-requests"] });
   };

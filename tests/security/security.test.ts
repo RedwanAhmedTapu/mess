@@ -27,8 +27,32 @@ vi.mock("@/services/pool", () => ({
   }),
 }));
 
+vi.mock("@/services/mealBoard", () => ({
+  getMealBoard: async (month: string) => ({
+    month,
+    purged: false,
+    today: "2026-11-15",
+    days: [
+      {
+        date: "2026-11-15",
+        status: "open" as const,
+        points: { breakfast: 50, lunch: 100, dinner: 100 },
+        meals: {
+          breakfast: { on: [{ uid: "m1", name: "Member One" }], off: [] },
+          lunch: { on: [{ uid: "m1", name: "Member One" }], off: [] },
+          dinner: { on: [], off: [{ uid: "m1", name: "Member One" }] },
+        },
+        totalMeals: 2,
+        totalPointsH: 150,
+      },
+    ],
+    totals: { breakfast: 1, lunch: 1, dinner: 0, pointsH: 150 },
+  }),
+}));
+
 import { route } from "@/lib/api";
 import { can, PERMISSIONS, type Permission } from "@/lib/permissions";
+import * as mealBoardRoute from "@/app/api/meal-board/route";
 import * as poolRoute from "@/app/api/pool/route";
 import * as purgePreviewRoute from "@/app/api/system/purge/preview/route";
 import * as purgeBackupRoute from "@/app/api/system/purge/backup/route";
@@ -187,5 +211,36 @@ describe("/api/system/purge authorization & validation", () => {
         expect((await r.json()).error.code).toBe("FORBIDDEN");
       }
     }
+  });
+});
+
+describe("/api/meal-board authorization & privacy", () => {
+  it("rejects anonymous requests with 401", async () => {
+    const res = await mealBoardRoute.GET(
+      Object.assign(new Request("http://localhost:3000/api/meal-board?month=2026-11", { headers: { host: "localhost:3000" } }), {
+        nextUrl: new URL("http://localhost:3000/api/meal-board?month=2026-11"),
+      }) as unknown as NextRequest,
+      RC
+    );
+    expect(res.status).toBe(401);
+    expect((await res.json()).error.code).toBe("UNAUTHENTICATED");
+  });
+
+  it("allows verified members with 200 and exposes no email, phone, or balance fields", async () => {
+    state.user = { uid: "m1", email: "m@x.com", name: "Member One", status: "active", role: "member" };
+    const res = await mealBoardRoute.GET(
+      Object.assign(new Request("http://localhost:3000/api/meal-board?month=2026-11", { headers: { host: "localhost:3000" } }), {
+        nextUrl: new URL("http://localhost:3000/api/meal-board?month=2026-11"),
+      }) as unknown as NextRequest,
+      RC
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.success).toBe(true);
+    const serialized = JSON.stringify(body.data);
+    expect(serialized).not.toContain("email");
+    expect(serialized).not.toContain("phone");
+    expect(serialized).not.toContain("balance");
+    expect(body.data.days[0].meals.breakfast.on).toEqual([{ uid: "m1", name: "Member One" }]);
   });
 });

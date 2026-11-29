@@ -2,7 +2,7 @@
 
 Next.js 15 (App Router, TypeScript strict) · MongoDB Atlas · Firebase Auth · Resend · ExcelJS · Tailwind · Vercel.
 
-Meals ON/OFF with cutoff, configurable meal points, monthly meal sheet + Excel, meal rates, member payments and balances, shared mess fund, expenses, bazar (catalog → list → assignment → purchase → approval), audit log, notifications (in-app + email), storage monitor, English/Bangla.
+Meals ON/OFF with cutoff, Daily Meal Board (who is ON/OFF per session), configurable meal points, monthly meal sheet + Excel, meal rates, member payments and balances, Meal Pool + shared mess fund, expenses, bazar (catalog → list → assignment → purchase → approval), audit log, notifications (in-app + email), storage monitor & old-month Data Cleanup, English/Bangla.
 
 ---
 

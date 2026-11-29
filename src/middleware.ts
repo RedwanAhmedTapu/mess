@@ -16,5 +16,5 @@ export function middleware(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/dashboard/:path*", "/meals/:path*", "/meal-sheet/:path*", "/payments/:path*", "/bazar/:path*", "/pool/:path*", "/fund/:path*", "/expenses/:path*", "/members/:path*", "/reports/:path*", "/history/:path*", "/settings/:path*"],
+  matcher: ["/dashboard/:path*", "/meals/:path*", "/meal-board/:path*", "/meal-sheet/:path*", "/payments/:path*", "/bazar/:path*", "/pool/:path*", "/fund/:path*", "/expenses/:path*", "/members/:path*", "/reports/:path*", "/history/:path*", "/settings/:path*"],
 };

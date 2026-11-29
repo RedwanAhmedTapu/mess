@@ -26,10 +26,12 @@ test("register form checks password confirmation", async ({ page }) => {
 test("protected pages redirect anonymous visitors to login", async ({ page }) => {
   await page.goto("/dashboard");
   await expect(page).toHaveURL(/\/login/);
+  await page.goto("/meal-board");
+  await expect(page).toHaveURL(/\/login/);
 });
 
 test("APIs reject anonymous requests", async ({ request }) => {
-  for (const path of ["/api/me", "/api/payments", "/api/members", "/api/fund", "/api/pool", "/api/system/purge/preview", "/api/system/purge/backup?months=2026-08"]) {
+  for (const path of ["/api/me", "/api/payments", "/api/members", "/api/fund", "/api/pool", "/api/meal-board", "/api/system/purge/preview", "/api/system/purge/backup?months=2026-08"]) {
     const res = await request.get(path);
     expect(res.status(), path).toBe(401);
     const body = await res.json();
@@ -45,8 +47,11 @@ test("APIs reject anonymous requests", async ({ request }) => {
   }
 });
 
-test("mobile layout has no horizontal page scroll on login", async ({ page }) => {
-  await page.goto("/login");
-  const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
-  expect(overflow).toBe(false);
+test("mobile layout has no horizontal page scroll", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const path of ["/login", "/meal-board"]) {
+    await page.goto(path);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+    expect(overflow, path).toBe(false);
+  }
 });
