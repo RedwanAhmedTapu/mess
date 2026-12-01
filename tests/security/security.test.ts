@@ -32,26 +32,69 @@ vi.mock("@/services/mealBoard", () => ({
     month: "2026-11",
     purged: false,
     today: "2026-11-29",
+    planningOpen: false,
+    nextMonth: "2026-12",
     days: [
       {
         date: "2026-11-29",
         status: "open" as const,
         points: { breakfast: 50, lunch: 100, dinner: 100 },
         meals: {
-          breakfast: { on: [{ uid: "m1", name: "Member One" }], off: [] },
-          lunch: { on: [{ uid: "m1", name: "Member One" }], off: [] },
-          dinner: { on: [], off: [{ uid: "m1", name: "Member One" }] },
+          breakfast: { on: [{ uid: "m1", name: "Member One" }], off: [], guests: [], guestCount: 0 },
+          lunch: { on: [{ uid: "m1", name: "Member One" }], off: [], guests: [], guestCount: 0 },
+          dinner: { on: [], off: [{ uid: "m1", name: "Member One" }], guests: [], guestCount: 0 },
         },
         totalMeals: 2,
+        totalGuestMeals: 0,
         totalPointsH: 150,
       },
     ],
-    totals: { breakfast: 1, lunch: 1, dinner: 0, pointsH: 150 },
+    totals: { breakfast: 1, lunch: 1, dinner: 0, guestMeals: 0, pointsH: 150 },
   }),
+}));
+
+vi.mock("@/services/bazar", () => ({
+  listBazarEntries: async () => ({ items: [], total: 0, summary: { approvedTotalPoisha: 0, approvedCount: 0, pendingTotalPoisha: 0, pendingCount: 0, rejectedCount: 0, voidedCount: 0 } }),
+  createBazarEntry: async () => ({ id: "507f1f77bcf86cd799439011", duplicate: false, status: "pending" }),
+  updateBazarEntry: async () => ({}),
+  deleteBazarEntry: async () => {},
+  approveBazarEntry: async () => ({}),
+  rejectBazarEntry: async () => ({}),
+  voidBazarEntry: async () => ({}),
+}));
+
+vi.mock("@/services/guests", () => ({
+  setGuestMeal: async () => ({ changed: true, count: 1 }),
+  listGuestRequests: async () => [],
+  createGuestRequest: async () => ({ id: "1" }),
+  decideGuestRequest: async () => {},
+}));
+
+vi.mock("@/services/statement", () => ({
+  getMonthlyStatement: async (month: string) => ({ month, finalized: false, purged: false, messName: "M", rows: [] }),
+}));
+
+vi.mock("@/services/payments", () => ({
+  monthlyDepositMatrix: async () => ({ months: [], rows: [], columnTotals: {}, grandTotalPoisha: 0 }),
+  createEntry: async () => ({ id: "1", duplicate: false }),
+  listPayments: async () => ({ items: [], other: [], total: 0, totalDepositedPoisha: 0 }),
+}));
+
+vi.mock("@/services/users", () => ({
+  getMemberProfile: async (uid: string) => ({ uid, name: "Member", status: "active", role: "member", customPoints: false }),
+  updateMember: async () => {},
 }));
 
 import { route } from "@/lib/api";
 import { can, PERMISSIONS, type Permission } from "@/lib/permissions";
+import * as bazarEntriesRoute from "@/app/api/bazar/entries/route";
+import * as bazarEntryIdRoute from "@/app/api/bazar/entries/[id]/route";
+import * as guestsRoute from "@/app/api/guests/route";
+import * as guestRequestsRoute from "@/app/api/guests/requests/route";
+import * as memberByIdRoute from "@/app/api/members/[id]/route";
+import * as paymentsSummaryRoute from "@/app/api/payments/summary/route";
+import * as statementsRoute from "@/app/api/statements/route";
+import * as statementExportRoute from "@/app/api/reports/statement/route";
 import * as mealBoardRoute from "@/app/api/meal-board/route";
 import * as poolRoute from "@/app/api/pool/route";
 import * as purgePreviewRoute from "@/app/api/system/purge/preview/route";
@@ -243,5 +286,58 @@ describe("/api/meal-board authorization & privacy", () => {
     expect(serialized).not.toContain("phone");
     expect(serialized).not.toContain("balance");
     expect(body.data.days[0].meals.breakfast.on).toEqual([{ uid: "m1", name: "Member One" }]);
+  });
+});
+
+describe("Bazar entries, guests, profiles & statements authorization", () => {
+  it("rejects anonymous callers with 401 across all new endpoints", async () => {
+    const r1 = await bazarEntriesRoute.GET(req("GET"), RC);
+    const r2 = await bazarEntriesRoute.POST(req("POST", { date: "2026-11-10", totalPoisha: 1000, clientRequestId: "12345678" }), RC);
+    const r3 = await guestsRoute.POST(req("POST", { date: "2026-11-10", meal: "lunch", count: 1 }), RC);
+    const r4 = await guestRequestsRoute.GET(req("GET"), RC);
+    const r5 = await paymentsSummaryRoute.GET(req("GET"), RC);
+    const r6 = await statementsRoute.GET(req("GET"), RC);
+    const r7 = await memberByIdRoute.GET(req("GET"), { params: Promise.resolve({ id: "m1" }) });
+    for (const r of [r1, r2, r3, r4, r5, r6, r7]) {
+      expect(r.status).toBe(401);
+    }
+  });
+
+  it("blocks members from approving/voiding bazar entries, opening other profiles/statements, or reading matrix/export", async () => {
+    state.user = { uid: "m1", email: "m@x.com", name: "Member One", status: "active", role: "member" };
+    const idParams = { params: Promise.resolve({ id: "507f1f77bcf86cd799439011" }) };
+
+    const approveRes = await bazarEntryIdRoute.PATCH(req("PATCH", { action: "approve" }), idParams);
+    const voidRes = await bazarEntryIdRoute.PATCH(req("PATCH", { action: "void", reason: "wrong" }), idParams);
+    const otherProfileRes = await memberByIdRoute.GET(req("GET"), { params: Promise.resolve({ id: "m2" }) });
+    const otherStmtRes = await statementsRoute.GET(
+      Object.assign(new Request("http://localhost:3000/api/statements?month=2026-11&memberUid=m2", { headers: { host: "localhost:3000" } }), {
+        nextUrl: new URL("http://localhost:3000/api/statements?month=2026-11&memberUid=m2"),
+      }) as unknown as NextRequest,
+      RC,
+    );
+    const matrixRes = await paymentsSummaryRoute.GET(req("GET"), RC);
+    const exportRes = await statementExportRoute.GET(
+      Object.assign(new Request("http://localhost:3000/api/reports/statement?month=2026-11", { headers: { host: "localhost:3000" } }), {
+        nextUrl: new URL("http://localhost:3000/api/reports/statement?month=2026-11"),
+      }) as unknown as NextRequest,
+      RC,
+    );
+
+    for (const r of [approveRes, voidRes, otherProfileRes, otherStmtRes, matrixRes, exportRes]) {
+      expect(r.status).toBe(403);
+      expect((await r.json()).error.code).toBe("FORBIDDEN");
+    }
+
+    // Member CAN view own profile and own statement
+    const ownProfile = await memberByIdRoute.GET(req("GET"), { params: Promise.resolve({ id: "m1" }) });
+    const ownStmt = await statementsRoute.GET(
+      Object.assign(new Request("http://localhost:3000/api/statements?month=2026-11", { headers: { host: "localhost:3000" } }), {
+        nextUrl: new URL("http://localhost:3000/api/statements?month=2026-11"),
+      }) as unknown as NextRequest,
+      RC,
+    );
+    expect(ownProfile.status).toBe(200);
+    expect(ownStmt.status).toBe(200);
   });
 });

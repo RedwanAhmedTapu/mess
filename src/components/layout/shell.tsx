@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { BarChart3, Bell, Calendar, ChevronLeft, ChevronRight, Coins, Home, History, LayoutGrid, LogOut, Menu, Receipt, Settings, ShoppingBasket, Table2, Users, Utensils, Wallet, X } from "lucide-react";
+import { BarChart3, Bell, Calendar, ChevronLeft, ChevronRight, Coins, Home, History, LayoutGrid, LogOut, Menu, Receipt, Settings, ShoppingBasket, Table2, UserCircle, Users, Utensils, Wallet, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { logout } from "@/lib/auth-client";
@@ -41,6 +41,7 @@ const ITEMS: Item[] = [
   { href: "/members", key: "members", icon: Users },
   { href: "/reports", key: "reports", icon: BarChart3, staff: true },
   { href: "/history", key: "history", icon: History },
+  { href: "/profile", key: "profile", icon: UserCircle },
   { href: "/settings", key: "settings", icon: Settings },
 ];
 

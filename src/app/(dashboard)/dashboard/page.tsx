@@ -97,6 +97,11 @@ function MemberDashboard({ d, name }: { d: D; name: string }) {
             <p className="text-3xl font-bold text-primary">
               <Pts h={d.pointsH} /> <span className="text-sm font-medium text-muted">{tr("points so far", "পয়েন্ট এ পর্যন্ত")}</span>
             </p>
+            {(d.guestPointsH ?? 0) > 0 && (
+              <p className="mt-1 text-xs text-muted">
+                {tr("Own:", "নিজের:")} <Pts h={d.ownPointsH ?? d.pointsH} /> · {tr("Guests:", "গেস্ট:")} <Pts h={d.guestPointsH} />
+              </p>
+            )}
             <div className="mt-3 grid grid-cols-3 gap-2 text-center text-sm">
               {(["breakfast", "lunch", "dinner"] as const).map((m) => (
                 <div key={m} className="rounded-xl bg-primary-soft p-2">
@@ -111,16 +116,18 @@ function MemberDashboard({ d, name }: { d: D; name: string }) {
           </CardBody>
         </Card>
         <Card>
-          <CardHeader title={tr("Pending bazar assignments", "বাকি বাজার দায়িত্ব")} action={<Link href="/bazar" className="text-xs font-medium text-primary">{tr("Open", "খুলুন")}</Link>} />
+          <CardHeader title={tr("My bazar entries", "আমার বাজার এন্ট্রি")} action={<Link href="/bazar" className="text-xs font-medium text-primary">{tr("Open", "খুলুন")}</Link>} />
           <CardBody>
-            {d.pendingAssignments.length === 0 ? (
-              <Empty title={tr("Nothing assigned", "কোনো দায়িত্ব নেই")} hint={tr("You have no pending shopping tasks.", "আপনার কোনো বাকি বাজার নেই।")} />
+            {!d.myBazarEntries?.length ? (
+              <Empty title={tr("No bazar entries", "কোনো বাজার এন্ট্রি নেই")} hint={tr("Add a shopping entry anytime from the Bazar page.", "যেকোনো সময় বাজার পাতা থেকে এন্ট্রি যোগ করুন।")} />
             ) : (
               <ul className="space-y-2">
-                {d.pendingAssignments.map((a: D) => (
-                  <li key={a.assignmentId} className="flex items-center justify-between rounded-xl border border-border p-3 text-sm">
-                    <span>{a.shoppingDate}</span>
-                    <Badge tone="orange">{a.items.length} {tr("items", "আইটেম")}</Badge>
+                {d.myBazarEntries.map((b: D) => (
+                  <li key={b._id} className="flex items-center justify-between rounded-xl border border-border p-3 text-sm">
+                    <span>
+                      {b.date} · <Money poisha={b.totalPoisha} />
+                    </span>
+                    <Badge tone={b.status === "approved" ? "green" : b.status === "rejected" || b.status === "voided" ? "red" : "orange"}>{b.status}</Badge>
                   </li>
                 ))}
               </ul>
@@ -177,7 +184,7 @@ function StaffDashboard({ d }: { d: D }) {
         <Stat label={`${tr("Today", "আজকের")} ${t("dinner")}`} value={d.today.dinner} />
         <Stat label={tr("Today's points", "আজকের পয়েন্ট")} value={<Pts h={d.today.pointsH} />} />
         <Stat label={tr("Current meal rate", "বর্তমান মিল রেট")} value={d.ratePoisha == null ? tr("Not set", "সেট করা হয়নি") : <Money poisha={d.ratePoisha} />} />
-        <Stat label={tr("Pending assignments", "বাকি বাজার")} value={d.pendingAssignments} icon={<ShoppingBasket className="h-4 w-4" />} />
+        <Stat label={tr("Pending bazar approvals", "অনুমোদনের অপেক্ষায় বাজার")} value={d.pendingBazarApprovals ?? 0} icon={<ShoppingBasket className="h-4 w-4" />} />
         <Stat label={tr("Collected this month", "এই মাসে সংগ্রহ")} value={<Money poisha={d.pool?.depositsPoisha ?? 0} />} />
         <Stat label={tr("Bazar spent", "বাজার খরচ")} value={<Money poisha={d.pool?.bazarPoisha ?? 0} />} />
         <Stat label={tr("Meal pool remaining", "মিল পুলে অবশিষ্ট")} value={<Money poisha={d.pool?.remainingPoisha ?? 0} signed />} tone={(d.pool?.remainingPoisha ?? 0) < 0 ? "danger" : "success"} />
@@ -210,23 +217,11 @@ function StaffDashboard({ d }: { d: D }) {
               <ul className="space-y-2">
                 {d.todaysBazar.map((l: D) => (
                   <li key={l._id} className="flex items-center justify-between rounded-xl border border-border p-3 text-sm">
-                    <span>{l.items} {tr("items", "আইটেম")}</span>
+                    <span>{l.buyerName ?? tr("Member", "সদস্য")} · <Money poisha={l.totalPoisha} /></span>
                     <Badge tone={l.status === "approved" ? "green" : "orange"}>{l.status}</Badge>
                   </li>
                 ))}
               </ul>
-            )}
-            {d.upcomingBazar.length > 0 && (
-              <>
-                <p className="mb-1 mt-4 text-xs font-semibold uppercase text-muted">{tr("Upcoming", "আসন্ন")}</p>
-                <ul className="space-y-1 text-sm">
-                  {d.upcomingBazar.map((l: D) => (
-                    <li key={l._id}>
-                      {l.shoppingDate} — {l.assignees.join(", ")}
-                    </li>
-                  ))}
-                </ul>
-              </>
             )}
           </CardBody>
         </Card>

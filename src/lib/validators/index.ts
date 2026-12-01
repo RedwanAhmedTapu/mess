@@ -19,3 +19,5 @@ export const zMealPoints = z
   .strict();
 export const zRequestId = z.string().min(8).max(64);
 export const zObjectIdStr = z.string().regex(/^[a-f0-9]{24}$/i, "Invalid id");
+export const zMeal = z.enum(["breakfast", "lunch", "dinner"]);
+export const zTime = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use HH:mm");

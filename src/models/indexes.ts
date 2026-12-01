@@ -12,6 +12,21 @@ export async function ensureIndexes(db: Db): Promise<void> {
       { key: { memberUid: 1, date: 1 }, unique: true },
       { key: { date: 1 } },
     ]),
+    db.collection("member_meal_defaults").createIndex({ memberUid: 1, effectiveFrom: 1 }),
+    db.collection("member_point_profiles").createIndex({ memberUid: 1 }, { unique: true }),
+    db.collection("member_daily_points").createIndexes([
+      { key: { memberUid: 1, date: 1 }, unique: true },
+      { key: { date: 1 } },
+    ]),
+    db.collection("guest_meals").createIndexes([
+      { key: { hostUid: 1, date: 1, meal: 1 }, unique: true },
+      { key: { date: 1 } },
+    ]),
+    db.collection("guest_requests").createIndexes([
+      { key: { status: 1, createdAt: -1 } },
+      { key: { hostUid: 1, createdAt: -1 } },
+      { key: { date: 1, status: 1 } },
+    ]),
     db.collection("meal_requests").createIndexes([
       { key: { status: 1, createdAt: -1 } },
       { key: { memberUid: 1, createdAt: -1 } },
@@ -52,6 +67,12 @@ export async function ensureIndexes(db: Db): Promise<void> {
     ]),
     db.collection("bazar_categories").createIndex({ slug: 1 }, { unique: true }),
     db.collection("bazar_items").createIndexes([{ key: { categorySlug: 1, name: 1 } }, { key: { deleted: 1, active: 1 } }]),
+    db.collection("bazar_entries").createIndexes([
+      { key: { clientRequestId: 1 }, unique: true },
+      { key: { status: 1, date: -1 } },
+      { key: { buyerUid: 1, date: -1 } },
+      { key: { date: -1 } },
+    ]),
     db.collection("bazar_lists").createIndexes([
       { key: { shoppingDate: 1, status: 1 } },
       { key: { status: 1, shoppingDate: 1 } },

@@ -29,6 +29,7 @@ import {
 } from "@/lib/domain/purge";
 import type {
   AuditDoc,
+  BazarEntryDoc,
   BazarListDoc,
   FundTxDoc,
   LedgerDoc,
@@ -57,11 +58,12 @@ function previousMonth(ym: string): string {
 async function discoverCandidateMonths(tz: string): Promise<string[]> {
   const cur = currentMonth(tz);
   const prev = previousMonth(cur);
-  const [reports, purged, mealMonths, payMonths, bazMonths, fundMonths, expMonths] = await Promise.all([
+  const [reports, purged, mealMonths, payMonths, bazEntryMonths, bazMonths, fundMonths, expMonths] = await Promise.all([
     (await col<MonthlyReportDoc>("monthly_reports")).find({}, { projection: { month: 1 } }).toArray(),
     (await col<PurgedMonthDoc>("purged_months")).find({}, { projection: { month: 1 } }).toArray(),
     (await col("meal_entries")).aggregate<{ _id: string }>([{ $group: { _id: { $substrBytes: ["$date", 0, 7] } } }]).toArray(),
     (await col("member_payments")).aggregate<{ _id: string }>([{ $group: { _id: { $substrBytes: ["$paymentDate", 0, 7] } } }]).toArray(),
+    (await col("bazar_entries")).aggregate<{ _id: string }>([{ $group: { _id: { $substrBytes: ["$date", 0, 7] } } }]).toArray(),
     (await col("bazar_lists")).aggregate<{ _id: string }>([{ $group: { _id: { $substrBytes: ["$shoppingDate", 0, 7] } } }]).toArray(),
     (await col("fund_transactions")).aggregate<{ _id: string }>([{ $group: { _id: { $substrBytes: ["$date", 0, 7] } } }]).toArray(),
     (await col("expenses")).aggregate<{ _id: string }>([{ $group: { _id: { $substrBytes: ["$date", 0, 7] } } }]).toArray(),
@@ -73,6 +75,7 @@ async function discoverCandidateMonths(tz: string): Promise<string[]> {
     ...purged.map((p) => p.month),
     ...mealMonths.map((x) => x._id),
     ...payMonths.map((x) => x._id),
+    ...bazEntryMonths.map((x) => x._id),
     ...bazMonths.map((x) => x._id),
     ...fundMonths.map((x) => x._id),
     ...expMonths.map((x) => x._id),
@@ -103,7 +106,11 @@ function buildFilterForCollection(
   switch (collection) {
     case "meal_entries":
     case "daily_meal_settings":
+    case "member_daily_points":
+    case "guest_meals":
+    case "guest_requests":
     case "meal_requests":
+    case "bazar_entries":
     case "expenses":
       return { date: dateRange };
     case "monthly_meal_settings":
@@ -162,7 +169,7 @@ async function computeMonthFold(month: string): Promise<MonthFoldComputation> {
       .toArray(),
     (await col<MonthlySummaryDoc>("monthly_meal_summaries")).find({ month }).toArray(),
     (await col<MonthlyReportDoc>("monthly_reports")).findOne({ month }),
-    (await col<BazarListDoc>("bazar_lists")).find({ shoppingDate: dateRange, status: "approved" }).toArray(),
+    (await col<BazarEntryDoc>("bazar_entries")).find({ date: dateRange, status: "approved" }).toArray(),
     (await col<FundTxDoc>("fund_transactions"))
       .aggregate<{ _id: string; sum: number }>([
         { $match: { ...NON_LEGACY_BAZAR_FILTER, date: dateRange, sourceKey: { $ne: `purge:${month}` } } },
@@ -289,8 +296,9 @@ export async function previewPurge(monthsIn?: string[]) {
     months.map(async (month) => {
       const { start, end } = monthDateRange(month);
       const dateRange = { $gte: start, $lte: end };
-      const [pendingBazarCount, pendingMealRequestCount, counts] = await Promise.all([
-        (await col<BazarListDoc>("bazar_lists")).countDocuments({ shoppingDate: dateRange, status: { $in: ["draft", "published", "submitted"] } }),
+      const [pendingBazarCount, pendingGuestReqCount, pendingMealRequestCount, counts] = await Promise.all([
+        (await col<BazarEntryDoc>("bazar_entries")).countDocuments({ date: dateRange, status: "pending" }),
+        (await col("guest_requests")).countDocuments({ date: dateRange, status: "pending" }),
         (await col<MealRequestDoc>("meal_requests")).countDocuments({ date: dateRange, status: "pending" }),
         countMonthCollections(month, tz),
       ]);
@@ -304,7 +312,7 @@ export async function previewPurge(monthsIn?: string[]) {
         purgeIncomplete: !!purgedDoc?.incomplete,
         purging: runningSet.has(month),
         pendingBazarCount,
-        pendingMealRequestCount,
+        pendingMealRequestCount: pendingMealRequestCount + pendingGuestReqCount,
       });
 
       const fold = elig.eligible

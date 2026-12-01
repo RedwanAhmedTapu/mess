@@ -29,13 +29,16 @@ export function dayPoints(flags: MealFlags, pts: MealPoints): PointsH {
 }
 
 /**
- * Priority (highest first): date-specific override > monthly default > mess default.
+ * Priority (highest first):
+ * member daily override > member profile default > date-specific global > monthly default > mess default.
  * Each level can override individual meal sessions.
  */
 export function resolvePoints(
   messDefault: MealPoints,
   monthly?: Partial<MealPoints> | null,
   daily?: Partial<MealPoints> | null,
+  memberProfile?: Partial<MealPoints> | null,
+  memberDaily?: Partial<MealPoints> | null,
 ): MealPoints {
   const out = { ...messDefault };
   for (const m of MEALS) {
@@ -43,6 +46,29 @@ export function resolvePoints(
     if (typeof mv === "number") out[m] = mv;
     const dv = daily?.[m];
     if (typeof dv === "number") out[m] = dv;
+    const mp = memberProfile?.[m];
+    if (typeof mp === "number") out[m] = mp;
+    const md = memberDaily?.[m];
+    if (typeof md === "number") out[m] = md;
   }
   return out;
+}
+
+/**
+ * Guest meal points per session = global date points (mess default -> monthly -> daily)
+ * optionally overridden by settings.guestPoints (never member-specific rice-only overrides).
+ */
+export function resolveGuestPoints(
+  messDefault: MealPoints,
+  monthly?: Partial<MealPoints> | null,
+  daily?: Partial<MealPoints> | null,
+  guestOverride?: Partial<MealPoints> | null,
+): MealPoints {
+  const base = resolvePoints(messDefault, monthly, daily);
+  if (!guestOverride) return base;
+  for (const m of MEALS) {
+    const gv = guestOverride[m];
+    if (typeof gv === "number") base[m] = gv;
+  }
+  return base;
 }

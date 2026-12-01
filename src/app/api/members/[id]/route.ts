@@ -1,7 +1,15 @@
 import { z } from "zod";
 import { ApiError, route } from "@/lib/api";
 import { isStaff } from "@/lib/permissions";
-import { updateMember } from "@/services/users";
+import { getMemberProfile, updateMember } from "@/services/users";
+
+export const GET = route({}, async (ctx) => {
+  const uid = ctx.params.id;
+  const self = uid === ctx.user.uid;
+  const staff = isStaff(ctx.user.role);
+  if (!self && !staff) throw new ApiError(403, "FORBIDDEN", "You can only view your own profile");
+  return { data: await getMemberProfile(uid, self || staff) };
+});
 
 const schema = z
   .object({

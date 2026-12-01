@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { formatBdt, parseBdtToPoisha } from "@/lib/domain/money";
-import { dayPoints, formatPoints, parsePoints, resolvePoints, DEFAULT_POINTS } from "@/lib/domain/points";
+import { dayPoints, formatPoints, parsePoints, resolveGuestPoints, resolvePoints, DEFAULT_POINTS } from "@/lib/domain/points";
 import { balanceLevel, calcBalance, calcMonthlyCharge } from "@/lib/domain/charge";
-import { canMemberModify, daysOfMonth, getMealWindow, windowStatus } from "@/lib/domain/cutoff";
-import { itemTotal, parseQty, purchaseStatus, qtyDifference, totalBazarCost } from "@/lib/domain/bazar";
+import { canMemberModify, daysOfMonth, editableByMember, getMealWindow, planningOpen, windowStatus } from "@/lib/domain/cutoff";
+import { hasItemizedMismatch, itemTotal, parseQty, purchaseStatus, qtyDifference, totalBazarCost } from "@/lib/domain/bazar";
 import { availableFund, usageLevel } from "@/lib/domain/fund";
+import { buildMonthlyStatement } from "@/lib/domain/statement";
 
 const TZ = "Asia/Dhaka";
 
@@ -36,11 +37,16 @@ describe("meal points", () => {
     expect(dayPoints({ breakfast: false, lunch: true, dinner: true }, DEFAULT_POINTS)).toBe(200);
     expect(dayPoints({ breakfast: false, lunch: false, dinner: false }, DEFAULT_POINTS)).toBe(0);
   });
-  it("date-specific overrides monthly overrides default", () => {
+  it("date-specific overrides monthly overrides default, and member overrides win", () => {
     const monthly = { lunch: 110 };
     const daily = { lunch: 125, dinner: 150 };
+    const memberProfile = { lunch: 40, dinner: 50 }; // rice-only profile
+    const memberDaily = { dinner: 75 };
     expect(resolvePoints(DEFAULT_POINTS, monthly, null)).toEqual({ breakfast: 50, lunch: 110, dinner: 100 });
     expect(resolvePoints(DEFAULT_POINTS, monthly, daily)).toEqual({ breakfast: 50, lunch: 125, dinner: 150 });
+    expect(resolvePoints(DEFAULT_POINTS, monthly, daily, memberProfile, null)).toEqual({ breakfast: 50, lunch: 40, dinner: 50 });
+    expect(resolvePoints(DEFAULT_POINTS, monthly, daily, memberProfile, memberDaily)).toEqual({ breakfast: 50, lunch: 40, dinner: 75 });
+    expect(resolveGuestPoints(DEFAULT_POINTS, monthly, daily, { breakfast: 100 })).toEqual({ breakfast: 100, lunch: 125, dinner: 150 });
   });
 });
 
@@ -96,6 +102,29 @@ describe("meal cutoff (Asia/Dhaka)", () => {
     expect(daysOfMonth("2026-02")).toHaveLength(28);
     expect(daysOfMonth("2026-11")[29]).toBe("2026-11-30");
   });
+  it("planningOpen triggers at 20:30 on last day, rolls Dec -> Jan and Feb 28/29", () => {
+    // Dec 31 20:29 Asia/Dhaka = 14:29Z -> not open yet
+    expect(planningOpen(new Date("2026-12-31T14:29:00Z"), TZ, "20:30").open).toBe(false);
+    // Dec 31 20:30 Asia/Dhaka = 14:30Z -> opens 2027-01
+    const decOpen = planningOpen(new Date("2026-12-31T14:30:00Z"), TZ, "20:30");
+    expect(decOpen.open).toBe(true);
+    expect(decOpen.currentMonth).toBe("2026-12");
+    expect(decOpen.nextMonth).toBe("2027-01");
+    // Whole next month editable during planning window, previous months / closed excluded
+    expect(editableByMember(new Date("2026-12-31T14:30:00Z"), "2027-01-20", TZ, undefined, "20:30")).toBe(true);
+    expect(editableByMember(new Date("2026-12-31T14:30:00Z"), "2026-12-31", TZ, undefined, "20:30")).toBe(false);
+
+    // Non-leap Feb 2026 (28 days): Feb 28 20:30 Asia/Dhaka = 14:30Z
+    const feb28 = planningOpen(new Date("2026-02-28T14:30:00Z"), TZ, "20:30");
+    expect(feb28.open).toBe(true);
+    expect(feb28.nextMonth).toBe("2026-03");
+
+    // Leap year Feb 2024 (29 days): Feb 28 20:30 is NOT last day; Feb 29 20:30 IS last day
+    expect(planningOpen(new Date("2024-02-28T14:30:00Z"), TZ, "20:30").open).toBe(false);
+    const feb29 = planningOpen(new Date("2024-02-29T14:30:00Z"), TZ, "20:30");
+    expect(feb29.open).toBe(true);
+    expect(feb29.nextMonth).toBe("2024-03");
+  });
 });
 
 describe("bazar", () => {
@@ -110,6 +139,33 @@ describe("bazar", () => {
     expect(purchaseStatus(2000, 2000, true)).toBe("not_purchased");
     expect(purchaseStatus(2000, 2500)).toBe("extra");
     expect(qtyDifference(2000, 1500)).toBe(-500);
+  });
+  it("flags itemized mismatch cleanly while allowing total", () => {
+    const items = [
+      { qtyMilli: 1000, unitPricePoisha: 12000 }, // 120 BDT
+      { totalPoisha: 8000 }, // 80 BDT
+    ];
+    expect(hasItemizedMismatch(20000, items)).toEqual({ sumPoisha: 20000, pricedCount: 2, mismatch: false });
+    expect(hasItemizedMismatch(25000, items)).toEqual({ sumPoisha: 20000, pricedCount: 2, mismatch: true });
+    expect(hasItemizedMismatch(25000, [{ qtyMilli: 1000 }])).toEqual({ sumPoisha: 0, pricedCount: 0, mismatch: false });
+  });
+});
+
+describe("statement", () => {
+  it("computes Plus/Minus statement and exact closing balance", () => {
+    const s = buildMonthlyStatement({
+      openingBalancePoisha: 50_000,
+      depositsPoisha: 200_000,
+      refundsPoisha: 10_000,
+      bazarCreditPoisha: 30_000,
+      otherAdjustmentsNetPoisha: -5_000,
+      duesPoisha: 15_000,
+      mealChargePoisha: 180_000,
+    });
+    expect(s.plus.totalPoisha).toBe(240_000);
+    expect(s.minus.totalPoisha).toBe(200_000);
+    expect(s.monthNetPoisha).toBe(40_000);
+    expect(s.closingBalancePoisha).toBe(90_000);
   });
 });
 

@@ -10,6 +10,7 @@ export interface CutoffConfig {
 }
 
 export const DEFAULT_CUTOFF: CutoffConfig = { openDaysBefore: 1, openTime: "21:00", closeTime: "06:00" };
+export const DEFAULT_NEXT_MONTH_PLANNING_TIME = "20:30";
 
 export type WindowStatus = "upcoming" | "open" | "closed";
 
@@ -18,10 +19,23 @@ export interface MealWindow {
   close: Date;
 }
 
+export interface PlanningWindow {
+  open: boolean;
+  currentMonth: string;
+  nextMonth: string;
+  opensAt: Date;
+}
+
 function shiftDate(date: string, days: number): string {
   const [y, m, d] = date.split("-").map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d + days));
   return dt.toISOString().slice(0, 10);
+}
+
+export function addMonths(month: string, delta: number): string {
+  const [y, m] = month.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1 + delta, 1));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`;
 }
 
 export function getMealWindow(date: string, tz: string, cfg: CutoffConfig = DEFAULT_CUTOFF): MealWindow {
@@ -37,6 +51,44 @@ export function windowStatus(now: Date, date: string, tz: string, cfg: CutoffCon
   if (now < w.open) return "upcoming";
   if (now >= w.close) return "closed";
   return "open";
+}
+
+/**
+ * Next-month planning opens on the LAST day of the current month at `planningTime` (default "20:30")
+ * in the mess timezone.
+ */
+export function planningOpen(now: Date, tz: string, planningTime = DEFAULT_NEXT_MONTH_PLANNING_TIME): PlanningWindow {
+  const today = todayInTz(tz, now);
+  const curMonth = today.slice(0, 7);
+  const days = daysOfMonth(curMonth);
+  const lastDay = days[days.length - 1];
+  const nextMonth = addMonths(curMonth, 1);
+  const time = /^([01]\d|2[0-3]):[0-5]\d$/.test(planningTime) ? planningTime : DEFAULT_NEXT_MONTH_PLANNING_TIME;
+  const opensAt = fromZonedTime(`${lastDay}T${time}:00`, tz);
+  return {
+    open: today === lastDay && now >= opensAt,
+    currentMonth: curMonth,
+    nextMonth,
+    opensAt,
+  };
+}
+
+/**
+ * Members can change a meal while the normal cutoff window is open OR during the last-day planning
+ * window (`planningOpen`) for any date in `nextMonth` whose own close cutoff has not passed.
+ */
+export function editableByMember(
+  now: Date,
+  date: string,
+  tz: string,
+  cfg: CutoffConfig = DEFAULT_CUTOFF,
+  planningTime = DEFAULT_NEXT_MONTH_PLANNING_TIME,
+): boolean {
+  const st = windowStatus(now, date, tz, cfg);
+  if (st === "open") return true;
+  if (st === "closed") return false;
+  const p = planningOpen(now, tz, planningTime);
+  return p.open && date.slice(0, 7) === p.nextMonth;
 }
 
 /**

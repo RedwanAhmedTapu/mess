@@ -3,7 +3,7 @@ import { getMealSheet } from "@/services/meals";
 import { computeBalances } from "@/services/accounting";
 import { fundSummary } from "@/services/fund";
 import { mealPoolSummary } from "@/services/pool";
-import type { BazarListDoc, ExpenseDoc, MonthlyReportDoc, PaymentDoc, PurgedMonthDoc } from "@/models/types";
+import type { BazarEntryDoc, ExpenseDoc, MonthlyReportDoc, PaymentDoc, PurgedMonthDoc } from "@/models/types";
 
 export async function monthlyReport(month: string) {
   const purged = await (await col<PurgedMonthDoc>("purged_months")).findOne({ month });
@@ -29,7 +29,7 @@ export async function monthlyReport(month: string) {
       expensesByCategory: [] as { category: string; totalPoisha: number }[],
       expensesPoisha: purged.totals.fundOutPoisha,
       bazarApprovedPoisha: purged.totals.bazarApprovedPoisha,
-      bazarApprovedLists: purged.counts.bazar_lists ?? 0,
+      bazarApprovedLists: purged.counts.bazar_entries ?? purged.counts.bazar_lists ?? 0,
       pool: {
         carryOverPoisha: pool.carryOverPoisha,
         depositsPoisha: pool.depositsPoisha,
@@ -57,7 +57,7 @@ export async function monthlyReport(month: string) {
     mealPoolSummary(month),
     (await col<PaymentDoc>("member_payments")).aggregate<{ _id: null; sum: number }>([{ $match: { paymentDate: range, reversed: false } }, { $group: { _id: null, sum: { $sum: "$amountPoisha" } } }]).toArray(),
     (await col<ExpenseDoc>("expenses")).aggregate<{ _id: string; sum: number }>([{ $match: { date: range, voided: false } }, { $group: { _id: "$category", sum: { $sum: "$amountPoisha" } } }]).toArray(),
-    (await col<BazarListDoc>("bazar_lists")).find({ shoppingDate: range, status: "approved" }).toArray(),
+    (await col<BazarEntryDoc>("bazar_entries")).find({ date: range, status: "approved" }).toArray(),
   ]);
   const bm = new Map(balances.map((b) => [b.uid, b]));
   return {

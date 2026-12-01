@@ -1,9 +1,10 @@
 import { col } from "@/lib/mongodb";
 import { getSettings } from "@/services/settings";
-import { loadEntries, loadMonthContext, memberMonth, userJoinDate, currentMonth } from "@/services/mealCalc";
+import { loadMealCalcInputs, loadMonthContext, memberMonth, userJoinDate, currentMonth } from "@/services/mealCalc";
 import { calcBalance, balanceLevel, type BalanceLevel } from "@/lib/domain/charge";
 import { notify, flushEmails } from "@/services/notifications";
 import { todayInTz } from "@/lib/domain/cutoff";
+import { lastDayOfMonth } from "@/lib/domain/purge";
 import { formatBdt } from "@/lib/domain/money";
 import type { LedgerDoc, MonthlySummaryDoc, PurgedMonthDoc, UserDoc } from "@/models/types";
 
@@ -41,17 +42,22 @@ function monthsBetween(from: string, to: string): string[] {
  * Meal charges: finalized months come from frozen summaries; open months are a live estimate
  * (days up to today for the current month, whole month for past unfinalized months).
  */
-export async function computeBalances(uids?: string[]): Promise<MemberBalance[]> {
+export async function computeBalances(uids?: string[], opts: { upToMonth?: string } = {}): Promise<MemberBalance[]> {
   const settings = await getSettings();
   const tz = settings.timezone;
   const users = await (await col<UserDoc>("users")).find(uids ? { uid: { $in: uids } } : {}).limit(500).toArray();
   if (users.length === 0) return [];
   const ids = users.map((u) => u.uid);
 
+  const ledgerMatch: Record<string, unknown> = { memberUid: { $in: ids } };
+  if (opts.upToMonth) {
+    ledgerMatch.date = { $lte: lastDayOfMonth(opts.upToMonth) };
+  }
+
   const [ledger, summaries, purgedDocs] = await Promise.all([
     (await col<LedgerDoc>("member_account_ledger"))
       .aggregate<{ _id: { uid: string; bucket: string }; sum: number }>([
-        { $match: { memberUid: { $in: ids } } },
+        { $match: ledgerMatch },
         { $group: { _id: { uid: "$memberUid", bucket: "$bucket" }, sum: { $sum: "$effectPoisha" } } },
       ])
       .toArray(),
@@ -74,10 +80,11 @@ export async function computeBalances(uids?: string[]): Promise<MemberBalance[]>
 
   const today = todayInTz(tz);
   const thisMonth = currentMonth(tz);
+  const endMonth = opts.upToMonth ?? thisMonth;
   const earliest = users.map((u) => userJoinDate(u, tz).slice(0, 7)).sort()[0];
   const charges = new Map<string, number>(ids.map((id) => [id, 0]));
 
-  for (const month of monthsBetween(earliest, thisMonth)) {
+  for (const month of monthsBetween(earliest, endMonth)) {
     if (purgedSet.has(month)) continue;
     const ctx = await loadMonthContext(month, settings);
     if (ctx.finalized) {
@@ -85,10 +92,10 @@ export async function computeBalances(uids?: string[]): Promise<MemberBalance[]>
       continue;
     }
     if (ctx.monthRate == null && ctx.dateRates.size === 0) continue;
-    const entries = await loadEntries(month, ids);
+    const inputs = await loadMealCalcInputs(month, ids);
     for (const u of users) {
       const join = userJoinDate(u, tz);
-      const mm = memberMonth(ctx, entries.get(u.uid), { from: join, upTo: month === thisMonth ? today : undefined });
+      const mm = memberMonth(ctx, inputs, u.uid, { from: join, upTo: month === thisMonth ? today : undefined });
       charges.set(u.uid, charges.get(u.uid)! + mm.chargePoisha);
     }
   }

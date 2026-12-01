@@ -12,8 +12,11 @@ export interface Me {
     timezone: string;
     language: "en" | "bn";
     points: { breakfast: number; lunch: number; dinner: number };
+    guestPoints?: Partial<{ breakfast: number; lunch: number; dinner: number }>;
     defaultMeal: { breakfast: boolean; lunch: boolean; dinner: boolean };
     cutoff: { openDaysBefore: number; openTime: string; closeTime: string };
+    nextMonthPlanningTime?: string;
+    bazarBuyerCredit?: boolean;
     lowBalanceThresholdPoisha: number;
   };
 }
@@ -28,6 +31,7 @@ export interface MemberLite {
   photoURL?: string;
   status: "active" | "suspended";
   role: "root" | "manager" | "member";
+  customPoints?: boolean;
   email?: string;
   phone?: string;
 }

@@ -390,6 +390,15 @@ describe("purge end-to-end flow (mocked MongoDB)", () => {
       { _id: new ObjectId(), memberUid: "u2", bucket: "due", kind: "entry", effectPoisha: -10_000, idempotencyKey: "due:2", date: "2026-08-10" },
     );
     const bazId = new ObjectId();
+    getStore("bazar_entries").push({
+      _id: bazId,
+      buyerUid: "u1",
+      date: "2026-08-15",
+      items: [{ name: "Rice", unit: "kg", qtyMilli: 5000, categorySlug: "rice-grains" }],
+      status: "approved",
+      totalPoisha: 220_000,
+      clientRequestId: "purge-test-1",
+    });
     getStore("bazar_lists").push({
       _id: bazId,
       shoppingDate: "2026-08-15",
@@ -409,7 +418,7 @@ describe("purge end-to-end flow (mocked MongoDB)", () => {
     // Month 2026-11 (current month)
     getStore("member_payments").push({ _id: new ObjectId(), memberUid: "u2", amountPoisha: 100_000, paymentDate: "2026-11-02", method: "cash", reversed: false });
     getStore("member_account_ledger").push({ _id: new ObjectId(), memberUid: "u2", bucket: "deposit", kind: "entry", effectPoisha: 100_000, idempotencyKey: "dep:3", date: "2026-11-02" });
-    getStore("bazar_lists").push({ _id: new ObjectId(), shoppingDate: "2026-11-10", items: [], assigneeUids: [], status: "approved", totalPoisha: 40_000 });
+    getStore("bazar_entries").push({ _id: new ObjectId(), buyerUid: "u2", date: "2026-11-10", status: "approved", totalPoisha: 40_000, clientRequestId: "purge-test-2" });
   });
 
   it("preserves exact member balances (including negative), pool carry-over, fund available, and is idempotent on re-run", async () => {
@@ -460,6 +469,7 @@ describe("purge end-to-end flow (mocked MongoDB)", () => {
 
     // Detailed 2026-08 docs deleted, monthly_reports preserved with purged: true
     expect(getStore("meal_entries").length).toBe(0);
+    expect(getStore("bazar_entries").filter((b) => b.date === "2026-08-15").length).toBe(0);
     expect(getStore("bazar_lists").filter((b) => b.shoppingDate === "2026-08-15").length).toBe(0);
     expect(getStore("bazar_assignments").length).toBe(0);
     expect(getStore("bazar_purchase_entries").length).toBe(0);

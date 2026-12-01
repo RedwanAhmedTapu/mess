@@ -38,3 +38,38 @@ export function qtyDifference(required: QtyMilli, purchased: QtyMilli): QtyMilli
 export function totalBazarCost(totals: Poisha[]): Poisha {
   return totals.reduce((a, b) => a + b, 0);
 }
+
+export interface BazarItemPriceLike {
+  qtyMilli?: number;
+  unitPricePoisha?: Poisha;
+  totalPoisha?: Poisha;
+}
+
+/** Sums itemized rows that carry prices (either explicit totalPoisha or qtyMilli * unitPricePoisha). */
+export function calcItemizedSum(items?: readonly BazarItemPriceLike[]): { sumPoisha: Poisha; pricedCount: number } {
+  if (!items || items.length === 0) return { sumPoisha: 0, pricedCount: 0 };
+  let sumPoisha = 0;
+  let pricedCount = 0;
+  for (const it of items) {
+    if (typeof it.totalPoisha === "number") {
+      sumPoisha += it.totalPoisha;
+      pricedCount++;
+    } else if (typeof it.qtyMilli === "number" && typeof it.unitPricePoisha === "number") {
+      sumPoisha += itemTotal(it.qtyMilli, it.unitPricePoisha);
+      pricedCount++;
+    }
+  }
+  return { sumPoisha, pricedCount };
+}
+
+export function hasItemizedMismatch(
+  totalPoisha: Poisha,
+  items?: readonly BazarItemPriceLike[],
+): { sumPoisha: Poisha; pricedCount: number; mismatch: boolean } {
+  const { sumPoisha, pricedCount } = calcItemizedSum(items);
+  return {
+    sumPoisha,
+    pricedCount,
+    mismatch: pricedCount > 0 && sumPoisha !== totalPoisha,
+  };
+}

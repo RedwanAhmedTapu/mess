@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -46,7 +47,22 @@ export default function MembersPage() {
               <tbody>
                 {rows.map((m) => (
                   <tr key={m.uid}>
-                    <Td className="font-medium">{m.name}</Td>
+                    <Td className="font-medium">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {staff ? (
+                          <Link href={`/members/${m.uid}`} className="text-primary hover:underline">
+                            {m.name}
+                          </Link>
+                        ) : m.uid === me.data?.user.uid ? (
+                          <Link href="/profile" className="text-primary hover:underline">
+                            {m.name}
+                          </Link>
+                        ) : (
+                          <span>{m.name}</span>
+                        )}
+                        {m.customPoints && <Badge tone="blue">{tr("Custom points", "কাস্টম পয়েন্ট")}</Badge>}
+                      </div>
+                    </Td>
                     {staff && <Td className="text-xs">{m.email}</Td>}
                     {staff && <Td className="text-xs">{m.phone ?? "—"}</Td>}
                     <Td><Badge tone={ROLE_TONE[m.role]}>{m.role === "root" ? tr("Root Admin", "রুট অ্যাডমিন") : m.role === "manager" ? tr("Manager", "ম্যানেজার") : tr("Member", "সদস্য")}</Badge></Td>

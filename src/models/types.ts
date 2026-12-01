@@ -43,7 +43,10 @@ export interface SettingsDoc {
   contact: { phone?: string; email?: string; address?: string };
   defaultMeal: MealFlags;
   points: MealPoints;
+  guestPoints?: Partial<MealPoints>;
   cutoff: CutoffConfig;
+  nextMonthPlanningTime: string;
+  bazarBuyerCredit: boolean;
   lowBalanceThresholdPoisha: number;
   notifications: NotificationPrefs;
   managerUid: string | null;
@@ -65,12 +68,64 @@ export interface MealEntryDoc {
   _id: ObjectId;
   memberUid: string;
   date: string;
-  breakfast: boolean;
-  lunch: boolean;
-  dinner: boolean;
+  breakfast?: boolean;
+  lunch?: boolean;
+  dinner?: boolean;
   updatedBy: string;
   updatedAt: Date;
   late?: boolean;
+}
+
+export interface MemberMealDefaultDoc {
+  _id: ObjectId;
+  memberUid: string;
+  effectiveFrom: string; // YYYY-MM-DD
+  flags: Partial<MealFlags>;
+  setBy: string;
+  setAt: Date;
+  reason?: string;
+}
+
+export interface MemberPointProfileDoc {
+  _id: ObjectId;
+  memberUid: string;
+  points: Partial<MealPoints>;
+  updatedBy: string;
+  updatedAt: Date;
+}
+
+export interface MemberDailyPointDoc {
+  _id: ObjectId;
+  memberUid: string;
+  date: string;
+  points: Partial<MealPoints>;
+  updatedBy: string;
+  updatedAt: Date;
+}
+
+export interface GuestMealDoc {
+  _id: ObjectId;
+  hostUid: string;
+  date: string;
+  meal: "breakfast" | "lunch" | "dinner";
+  count: number;
+  updatedBy: string;
+  updatedAt: Date;
+}
+
+export interface GuestRequestDoc {
+  _id: ObjectId;
+  hostUid: string;
+  hostName: string;
+  date: string;
+  meal: "breakfast" | "lunch" | "dinner";
+  targetCount: number;
+  reason: string;
+  status: "pending" | "approved" | "rejected";
+  createdAt: Date;
+  decidedBy?: string;
+  decidedAt?: Date;
+  decisionNote?: string;
 }
 
 export interface MealRequestDoc {
@@ -241,6 +296,35 @@ export interface BazarListItem {
   unit: string;
   requiredQtyMilli: number;
   categorySlug: string;
+}
+
+export interface BazarEntryItem {
+  name: string;
+  categorySlug?: string;
+  unit?: string;
+  qtyMilli?: number;
+  unitPricePoisha?: number;
+  totalPoisha?: number;
+}
+
+export interface BazarEntryDoc {
+  _id: ObjectId;
+  buyerUid: string;
+  date: string; // YYYY-MM-DD shopping date
+  totalPoisha: number;
+  items?: BazarEntryItem[];
+  note?: string;
+  status: "pending" | "approved" | "rejected" | "voided";
+  rejectionReason?: string;
+  approvedBy?: string;
+  approvedAt?: Date;
+  voidedBy?: string;
+  voidedAt?: Date;
+  voidReason?: string;
+  clientRequestId: string;
+  createdAt: Date;
+  updatedAt: Date;
+  createdBy: string;
 }
 
 export interface BazarListDoc {

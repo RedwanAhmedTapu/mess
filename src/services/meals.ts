@@ -7,15 +7,22 @@ import { notify, flushEmails } from "@/services/notifications";
 import { evaluateLowBalances } from "@/services/accounting";
 import {
   currentMonth,
-  effectiveFlags,
-  loadEntries,
+  loadMealCalcInputs,
   loadMonthContext,
   memberMonth,
   userJoinDate,
   type RateOverride,
 } from "@/services/mealCalc";
-import { canMemberModify, daysOfMonth, todayInTz, windowStatus, getMealWindow } from "@/lib/domain/cutoff";
-import { MEALS, type MealFlags, type MealPoints } from "@/lib/domain/points";
+import {
+  daysOfMonth,
+  editableByMember,
+  getMealWindow,
+  planningOpen,
+  todayInTz,
+  windowStatus,
+} from "@/lib/domain/cutoff";
+import { resolveMemberDayStatus, type StandingMealDefault } from "@/lib/domain/mealStatus";
+import { MEALS, type Meal, type MealFlags, type MealPoints } from "@/lib/domain/points";
 import { formatBdt } from "@/lib/domain/money";
 import { isStaff } from "@/lib/permissions";
 import { assertMonthNotPurged } from "@/lib/purge-guard";
@@ -23,6 +30,9 @@ import type {
   DailyMealSettingDoc,
   MealEntryDoc,
   MealRequestDoc,
+  MemberDailyPointDoc,
+  MemberMealDefaultDoc,
+  MemberPointProfileDoc,
   MonthlyMealSettingDoc,
   MonthlyReportDoc,
   MonthlySummaryDoc,
@@ -53,22 +63,28 @@ async function isFinalized(month: string): Promise<boolean> {
 }
 
 /**
- * Applies meal ON/OFF changes. Every (member, date) pair is validated individually:
- *  - members: own meals only, only while the cutoff window is open (enforced here, not in the UI)
- *  - staff: any active member; changes outside the window ("late") require a reason; finalized months are locked
+ * Applies explicit per-date meal ON/OFF exceptions. Stores ONLY sessions passed in `input.meals`
+ * so unset sessions keep following `member_meal_defaults` / `settings.defaultMeal`.
  */
-export async function changeMeals(actor: Actor, input: ChangeInput, opts: { viaRequestId?: ObjectId } = {}): Promise<ChangeResult[]> {
+export async function changeMeals(
+  actor: Actor,
+  input: ChangeInput,
+  opts: { viaRequestId?: ObjectId } = {},
+): Promise<ChangeResult[]> {
   const settings = await getSettings();
   const tz = settings.timezone;
   const staff = isStaff(actor.role);
   const now = new Date();
-  const meals = Object.fromEntries(Object.entries(input.meals).filter(([k, v]) => (MEALS as readonly string[]).includes(k) && typeof v === "boolean")) as Partial<MealFlags>;
+  const meals = Object.fromEntries(
+    Object.entries(input.meals).filter(([k, v]) => (MEALS as readonly string[]).includes(k) && typeof v === "boolean"),
+  ) as Partial<MealFlags>;
   if (Object.keys(meals).length === 0) throw new ApiError(400, "NO_MEALS", "Choose at least one meal to change");
   const uids = [...new Set(input.memberUids)];
   const dates = [...new Set(input.dates)].sort();
   if (uids.length * dates.length > MAX_OPS) throw new ApiError(400, "TOO_MANY", `Too many changes at once (max ${MAX_OPS})`);
-  if (!staff && (uids.length !== 1 || uids[0] !== actor.uid))
+  if (!staff && (uids.length !== 1 || uids[0] !== actor.uid)) {
     throw new ApiError(403, "FORBIDDEN", "You can only change your own meals");
+  }
 
   const users = await (await col<UserDoc>("users")).find({ uid: { $in: uids } }).toArray();
   const userMap = new Map(users.map((u) => [u.uid, u]));
@@ -83,20 +99,35 @@ export async function changeMeals(actor: Actor, input: ChangeInput, opts: { viaR
   const monthsNeeded = [...new Set(dates.map((d) => d.slice(0, 7)))];
   await assertMonthNotPurged(monthsNeeded);
   for (const m of monthsNeeded) finalizedCache.set(m, await isFinalized(m));
-  const existing = new Map<string, MealEntryDoc>();
+
+  const maxDate = dates[dates.length - 1];
   const entryCol = await col<MealEntryDoc>("meal_entries");
-  for (const e of await entryCol.find({ memberUid: { $in: uids }, date: { $in: dates } }).toArray()) existing.set(`${e.memberUid}|${e.date}`, e);
+  const [entryDocs, standingDocs] = await Promise.all([
+    entryCol.find({ memberUid: { $in: uids }, date: { $in: dates } }).toArray(),
+    (await col<MemberMealDefaultDoc>("member_meal_defaults"))
+      .find({ memberUid: { $in: uids }, effectiveFrom: { $lte: maxDate } })
+      .sort({ effectiveFrom: 1, setAt: 1 })
+      .toArray(),
+  ]);
+  const existing = new Map<string, MealEntryDoc>(entryDocs.map((e) => [`${e.memberUid}|${e.date}`, e]));
+  const standingByUid = new Map<string, StandingMealDefault[]>();
+  for (const s of standingDocs) {
+    let list = standingByUid.get(s.memberUid);
+    if (!list) standingByUid.set(s.memberUid, (list = []));
+    list.push({ effectiveFrom: s.effectiveFrom, flags: s.flags, setAt: s.setAt });
+  }
 
   const ops: AnyBulkWriteOperation<MealEntryDoc>[] = [];
   const auditRows: { uid: string; date: string; before: MealFlags; after: MealFlags; late: boolean }[] = [];
 
   for (const uid of uids) {
+    const standing = standingByUid.get(uid) ?? [];
     for (const date of dates) {
       if (finalizedCache.get(date.slice(0, 7))) {
         results.push({ memberUid: uid, date, status: "rejected", code: "MONTH_FINALIZED", message: "Month is finalized" });
         continue;
       }
-      const open = canMemberModify(now, date, tz, settings.cutoff);
+      const open = editableByMember(now, date, tz, settings.cutoff, settings.nextMonthPlanningTime);
       const late = !open;
       if (!staff && !open) {
         const st = windowStatus(now, date, tz, settings.cutoff);
@@ -113,16 +144,25 @@ export async function changeMeals(actor: Actor, input: ChangeInput, opts: { viaR
         results.push({ memberUid: uid, date, status: "rejected", code: "REASON_REQUIRED", message: "A reason is required for changes outside the cutoff window" });
         continue;
       }
-      const prev = effectiveFlags(existing.get(`${uid}|${date}`), settings.defaultMeal);
+
+      const prevResolved = resolveMemberDayStatus(date, existing.get(`${uid}|${date}`), standing, settings.defaultMeal);
+      const prev = prevResolved.flags;
       const next: MealFlags = { ...prev, ...meals };
-      if (MEALS.every((m) => prev[m] === next[m])) {
+      const allSameFlag = MEALS.every((m) => prev[m] === next[m]);
+      const alreadyExplicit = MEALS.every((m) => meals[m] === undefined || prevResolved.sources[m] === "explicit");
+      if (allSameFlag && alreadyExplicit) {
         results.push({ memberUid: uid, date, status: "unchanged" });
         continue;
       }
+
+      // Store ONLY the changed/explicitly passed sessions
       ops.push({
         updateOne: {
           filter: { memberUid: uid, date },
-          update: { $set: { ...next, updatedBy: actor.uid, updatedAt: now, late }, $setOnInsert: { memberUid: uid, date } },
+          update: {
+            $set: { ...meals, updatedBy: actor.uid, updatedAt: now, late },
+            $setOnInsert: { memberUid: uid, date },
+          },
           upsert: true,
         },
       });
@@ -168,14 +208,136 @@ export async function changeMeals(actor: Actor, input: ChangeInput, opts: { viaR
   return results;
 }
 
+/* ------------------------------ standing meal status ------------------------------ */
+
+async function findClearableExceptions(
+  memberUid: string,
+  effectiveFrom: string,
+  sessions: Meal[],
+): Promise<{ docs: MealEntryDoc[]; count: number }> {
+  const [finalizedReports, purgedDocs, candidateDocs] = await Promise.all([
+    (await col<MonthlyReportDoc>("monthly_reports")).find({ status: "finalized" }, { projection: { month: 1 } }).toArray(),
+    (await col<PurgedMonthDoc>("purged_months")).find({}, { projection: { month: 1 } }).toArray(),
+    (await col<MealEntryDoc>("meal_entries"))
+      .find({
+        memberUid,
+        date: { $gte: effectiveFrom },
+        $or: sessions.map((m) => ({ [m]: { $exists: true } })),
+      })
+      .toArray(),
+  ]);
+  const lockedMonths = new Set([...finalizedReports.map((r) => r.month), ...purgedDocs.map((p) => p.month)]);
+  const docs = candidateDocs.filter((d) => !lockedMonths.has(d.date.slice(0, 7)));
+  return { docs, count: docs.length };
+}
+
+export async function previewStandingExceptions(actor: Actor, memberUid: string, effectiveFrom: string, meals: Partial<MealFlags>) {
+  if (!isStaff(actor.role) && memberUid !== actor.uid) {
+    throw new ApiError(403, "FORBIDDEN", "You can only preview your own meals");
+  }
+  const sessions = MEALS.filter((m) => typeof meals[m] === "boolean");
+  if (sessions.length === 0) throw new ApiError(400, "NO_MEALS", "Choose at least one meal");
+  const { count } = await findClearableExceptions(memberUid, effectiveFrom, sessions);
+  return { count };
+}
+
+export async function setStandingMealDefault(
+  actor: Actor,
+  input: { memberUid: string; effectiveFrom: string; meals: Partial<MealFlags>; clearExceptions?: boolean; reason?: string },
+) {
+  const settings = await getSettings();
+  const tz = settings.timezone;
+  const staff = isStaff(actor.role);
+  const now = new Date();
+  const meals = Object.fromEntries(
+    Object.entries(input.meals).filter(([k, v]) => (MEALS as readonly string[]).includes(k) && typeof v === "boolean"),
+  ) as Partial<MealFlags>;
+  const sessions = Object.keys(meals) as Meal[];
+  if (sessions.length === 0) throw new ApiError(400, "NO_MEALS", "Choose at least one meal");
+  if (!staff && input.memberUid !== actor.uid) {
+    throw new ApiError(403, "FORBIDDEN", "You can only change your own standing meal status");
+  }
+
+  const user = await (await col<UserDoc>("users")).findOne({ uid: input.memberUid });
+  if (!user) throw new ApiError(404, "NOT_FOUND", "Member not found");
+  if (user.status !== "active" && !staff) throw new ApiError(403, "ACCOUNT_SUSPENDED", "Account suspended");
+
+  const month = input.effectiveFrom.slice(0, 7);
+  await assertMonthNotPurged(month);
+  if (await isFinalized(month)) {
+    throw new ApiError(409, "MONTH_FINALIZED", "Finalized months cannot be changed");
+  }
+
+  const editable = editableByMember(now, input.effectiveFrom, tz, settings.cutoff, settings.nextMonthPlanningTime);
+  if (!staff && !editable) {
+    const st = windowStatus(now, input.effectiveFrom, tz, settings.cutoff);
+    throw new ApiError(
+      400,
+      st === "upcoming" ? "NOT_OPEN_YET" : "CUTOFF_PASSED",
+      st === "upcoming"
+        ? "Standing defaults can only be set starting on an editable date"
+        : "Cutoff passed for that start date",
+    );
+  }
+  if (staff && !editable && !(input.reason && input.reason.trim().length >= 3)) {
+    throw new ApiError(400, "REASON_REQUIRED", "A reason is required when setting a standing rule outside the cutoff window");
+  }
+
+  const dCol = await col<MemberMealDefaultDoc>("member_meal_defaults");
+  const prevDoc = await dCol.findOne({ memberUid: input.memberUid, effectiveFrom: input.effectiveFrom });
+  const setFlags: Record<string, unknown> = { setBy: actor.uid, setAt: now };
+  if (input.reason) setFlags.reason = input.reason.trim();
+  for (const m of sessions) setFlags[`flags.${m}`] = meals[m];
+
+  await dCol.updateOne(
+    { memberUid: input.memberUid, effectiveFrom: input.effectiveFrom },
+    { $set: setFlags, $setOnInsert: { memberUid: input.memberUid, effectiveFrom: input.effectiveFrom } },
+    { upsert: true },
+  );
+
+  let clearedCount = 0;
+  if (input.clearExceptions) {
+    const { docs } = await findClearableExceptions(input.memberUid, input.effectiveFrom, sessions);
+    if (docs.length > 0) {
+      const eCol = await col<MealEntryDoc>("meal_entries");
+      const unsetSpec = Object.fromEntries(sessions.map((m) => [m, "" as const])) as Record<string, "">;
+      const ids = docs.map((d) => d._id);
+      await eCol.updateMany({ _id: { $in: ids } }, { $unset: unsetSpec });
+      await eCol.deleteMany({
+        _id: { $in: ids },
+        breakfast: { $exists: false },
+        lunch: { $exists: false },
+        dinner: { $exists: false },
+      });
+      clearedCount = docs.length;
+    }
+  }
+
+  await audit(actor, {
+    action: input.memberUid === actor.uid ? "meal.standing_self" : "meal.standing_manager",
+    targetType: "member_meal_default",
+    targetId: `${input.memberUid}|${input.effectiveFrom}`,
+    subjectUid: input.memberUid,
+    before: prevDoc?.flags ?? null,
+    after: { effectiveFrom: input.effectiveFrom, flags: meals, clearedExceptions: clearedCount },
+    reason: input.reason,
+  });
+
+  return { effectiveFrom: input.effectiveFrom, clearedCount };
+}
+
 /* ------------------------------ exception requests ------------------------------ */
 
 export async function createRequest(actor: Actor, input: { date: string; meals: Partial<MealFlags>; reason: string }) {
   await assertMonthNotPurged(input.date.slice(0, 7));
   const settings = await getSettings();
-  const st = windowStatus(new Date(), input.date, settings.timezone, settings.cutoff);
-  if (st !== "closed") throw new ApiError(400, "USE_DIRECT", "This date is still editable — change it directly");
-  const today = todayInTz(settings.timezone);
+  const now = new Date();
+  if (editableByMember(now, input.date, settings.timezone, settings.cutoff, settings.nextMonthPlanningTime)) {
+    throw new ApiError(400, "USE_DIRECT", "This date is still editable — change it directly");
+  }
+  const st = windowStatus(now, input.date, settings.timezone, settings.cutoff);
+  if (st !== "closed") throw new ApiError(400, "NOT_OPEN_YET", "You can only request an exception after the cutoff passes");
+  const today = todayInTz(settings.timezone, now);
   const age = (Date.parse(today) - Date.parse(input.date)) / 86_400_000;
   if (age > 31) throw new ApiError(400, "TOO_OLD", "Requests are limited to the last 31 days");
   if (await isFinalized(input.date.slice(0, 7))) throw new ApiError(409, "MONTH_FINALIZED", "Month is finalized");
@@ -221,8 +383,10 @@ export async function decideRequest(actor: Actor, id: ObjectId, action: "approve
 /* ------------------------------ meal list / sheet ------------------------------ */
 
 export async function getMemberDays(actor: Actor, memberUid: string, month: string) {
-  const purged = await (await col<PurgedMonthDoc>("purged_months")).findOne({ month });
   const settings = await getSettings();
+  const now = new Date();
+  const planning = planningOpen(now, settings.timezone, settings.nextMonthPlanningTime);
+  const purged = await (await col<PurgedMonthDoc>("purged_months")).findOne({ month });
   if (purged) {
     const rep = await (await col<MonthlyReportDoc>("monthly_reports")).findOne({ month });
     const mSnap = rep?.snapshot.members.find((m) => m.uid === memberUid);
@@ -232,45 +396,68 @@ export async function getMemberDays(actor: Actor, memberUid: string, month: stri
       purged: true,
       ratePoisha: purged.totals.ratePoisha,
       days: [],
+      ownPointsH: mSnap?.pointsH ?? 0,
+      guestPointsH: 0,
       totalPointsH: mSnap?.pointsH ?? 0,
       chargePoisha: mSnap?.chargePoisha ?? 0,
       mealTotals: { breakfast: 0, lunch: 0, dinner: 0 },
+      guestTotals: { breakfast: 0, lunch: 0, dinner: 0 },
+      customPointsUsed: false,
+      planning,
     };
   }
-  const ctx = await loadMonthContext(month, settings);
-  const entries = await loadEntries(month, [memberUid]);
-  const mm = memberMonth(ctx, entries.get(memberUid));
-  const now = new Date();
+  const [ctx, inputs] = await Promise.all([loadMonthContext(month, settings), loadMealCalcInputs(month, [memberUid])]);
+  const mm = memberMonth(ctx, inputs, memberUid);
   void actor;
   return {
     month,
     finalized: ctx.finalized,
     ratePoisha: ctx.monthRate,
+    customPointsUsed: mm.customPointsUsed,
+    planning: {
+      open: planning.open,
+      currentMonth: planning.currentMonth,
+      nextMonth: planning.nextMonth,
+      opensAt: planning.opensAt,
+    },
     days: mm.rows.map((r) => {
       const w = getMealWindow(r.date, settings.timezone, settings.cutoff);
+      const st = windowStatus(now, r.date, settings.timezone, settings.cutoff);
+      const editable = !ctx.finalized && editableByMember(now, r.date, settings.timezone, settings.cutoff, settings.nextMonthPlanningTime);
       return {
         date: r.date,
         flags: r.flags,
+        sources: r.sources,
         points: r.points,
+        guestCounts: r.guestCounts,
+        guestPoints: r.guestPoints,
+        ownPointsH: r.ownPointsH,
+        guestPointsH: r.guestPointsH,
         pointsH: r.pointsH,
-        status: windowStatus(now, r.date, settings.timezone, settings.cutoff),
+        status: st,
+        editableByMember: editable,
         opensAt: w.open,
         closesAt: w.close,
         ratePoisha: r.ratePoisha,
       };
     }),
+    ownPointsH: mm.ownPointsH,
+    guestPointsH: mm.guestPointsH,
     totalPointsH: mm.pointsH,
     chargePoisha: mm.chargePoisha,
     mealTotals: mm.mealTotals,
+    guestTotals: mm.guestTotals,
   };
 }
 
 export interface SheetRow {
   uid: string;
   name: string;
-  cells: Record<string, { b: boolean; l: boolean; d: boolean; pointsH: number }>;
+  cells: Record<string, { b: boolean; l: boolean; d: boolean; guests: number; pointsH: number }>;
   totalPointsH: number;
+  guestPointsH: number;
   chargePoisha: number;
+  customPointsUsed: boolean;
 }
 
 export async function getMealSheet(month: string, onlyUid?: string, rateOverride?: RateOverride) {
@@ -289,7 +476,7 @@ export async function getMealSheet(month: string, onlyUid?: string, rateOverride
       ratePoisha: purged.totals.ratePoisha ?? rep?.snapshot.ratePoisha ?? null,
       dateRates: rep?.snapshot.dateRates ?? {},
       messName: settings.messName,
-      rows: filtered.map((m) => ({ uid: m.uid, name: m.name, cells: {}, totalPointsH: m.pointsH, chargePoisha: m.chargePoisha })),
+      rows: filtered.map((m) => ({ uid: m.uid, name: m.name, cells: {}, totalPointsH: m.pointsH, guestPointsH: 0, chargePoisha: m.chargePoisha, customPointsUsed: false })),
       totalPointsH: filtered.reduce((s, r) => s + r.pointsH, 0),
       totalChargePoisha: filtered.reduce((s, r) => s + r.chargePoisha, 0),
     };
@@ -299,20 +486,21 @@ export async function getMealSheet(month: string, onlyUid?: string, rateOverride
   const users = await (await col<UserDoc>("users")).find(userQ).sort({ name: 1 }).limit(500).toArray();
   const lastDay = ctx.days[ctx.days.length - 1];
   const joined = users.filter((u) => userJoinDate(u, settings.timezone) <= lastDay);
+  const uids = joined.map((u) => u.uid);
+  const inputs = await loadMealCalcInputs(month, uids);
+
   let rows: SheetRow[];
   if (ctx.finalized) {
     const sums = await (await col<MonthlySummaryDoc>("monthly_meal_summaries")).find({ month }).toArray();
     const sm = new Map(sums.map((s) => [s.memberUid, s]));
-    const entries = await loadEntries(month, joined.map((u) => u.uid));
     rows = joined.map((u) => {
-      const mm = memberMonth(ctx, entries.get(u.uid), { from: userJoinDate(u, settings.timezone) });
-      return toRow(u, mm.rows, sm.get(u.uid)?.pointsH ?? mm.pointsH, sm.get(u.uid)?.chargePoisha ?? mm.chargePoisha);
+      const mm = memberMonth(ctx, inputs, u.uid, { from: userJoinDate(u, settings.timezone) });
+      return toRow(u, mm.rows, sm.get(u.uid)?.pointsH ?? mm.pointsH, mm.guestPointsH, sm.get(u.uid)?.chargePoisha ?? mm.chargePoisha, mm.customPointsUsed);
     });
   } else {
-    const entries = await loadEntries(month, joined.map((u) => u.uid));
     rows = joined.map((u) => {
-      const mm = memberMonth(ctx, entries.get(u.uid), { from: userJoinDate(u, settings.timezone) });
-      return toRow(u, mm.rows, mm.pointsH, mm.chargePoisha);
+      const mm = memberMonth(ctx, inputs, u.uid, { from: userJoinDate(u, settings.timezone) });
+      return toRow(u, mm.rows, mm.pointsH, mm.guestPointsH, mm.chargePoisha, mm.customPointsUsed);
     });
   }
   return {
@@ -329,10 +517,20 @@ export async function getMealSheet(month: string, onlyUid?: string, rateOverride
   };
 }
 
-function toRow(u: UserDoc, rows: { date: string; flags: MealFlags; pointsH: number }[], totalPointsH: number, chargePoisha: number): SheetRow {
+function toRow(
+  u: UserDoc,
+  rows: { date: string; flags: MealFlags; guestCounts: Record<Meal, number>; pointsH: number }[],
+  totalPointsH: number,
+  guestPointsH: number,
+  chargePoisha: number,
+  customPointsUsed: boolean,
+): SheetRow {
   const cells: SheetRow["cells"] = {};
-  for (const r of rows) cells[r.date] = { b: r.flags.breakfast, l: r.flags.lunch, d: r.flags.dinner, pointsH: r.pointsH };
-  return { uid: u.uid, name: u.name, cells, totalPointsH, chargePoisha };
+  for (const r of rows) {
+    const g = r.guestCounts.breakfast + r.guestCounts.lunch + r.guestCounts.dinner;
+    cells[r.date] = { b: r.flags.breakfast, l: r.flags.lunch, d: r.flags.dinner, guests: g, pointsH: r.pointsH };
+  }
+  return { uid: u.uid, name: u.name, cells, totalPointsH, guestPointsH, chargePoisha, customPointsUsed };
 }
 
 /* ------------------------------ points configuration ------------------------------ */
@@ -365,6 +563,86 @@ export async function getPointsConfig(month: string) {
     (await col<DailyMealSettingDoc>("daily_meal_settings")).find({ date: { $gte: days[0], $lte: days[days.length - 1] } }).toArray(),
   ]);
   return { monthly: monthly?.points ?? {}, daily: Object.fromEntries(daily.map((d) => [d.date, d.points])) };
+}
+
+export async function getMemberPointsConfig(month: string, memberUid?: string) {
+  const days = daysOfMonth(month);
+  const [profiles, daily] = await Promise.all([
+    (await col<MemberPointProfileDoc>("member_point_profiles")).find(memberUid ? { memberUid } : {}).toArray(),
+    (await col<MemberDailyPointDoc>("member_daily_points"))
+      .find({ date: { $gte: days[0], $lte: days[days.length - 1] }, ...(memberUid ? { memberUid } : {}) })
+      .sort({ date: 1 })
+      .toArray(),
+  ]);
+  return {
+    profiles: profiles.map((p) => ({ memberUid: p.memberUid, points: p.points, updatedAt: p.updatedAt })),
+    daily: daily.map((d) => ({ _id: String(d._id), memberUid: d.memberUid, date: d.date, points: d.points })),
+  };
+}
+
+export async function setMemberPointProfile(actor: Actor, memberUid: string, points: Partial<MealPoints> | null) {
+  const user = await (await col<UserDoc>("users")).findOne({ uid: memberUid });
+  if (!user) throw new ApiError(404, "NOT_FOUND", "Member not found");
+
+  const c = await col<MemberPointProfileDoc>("member_point_profiles");
+  const before = await c.findOne({ memberUid });
+  const clean = points
+    ? (Object.fromEntries(Object.entries(points).filter(([, v]) => typeof v === "number")) as Partial<MealPoints>)
+    : {};
+
+  if (Object.keys(clean).length === 0) {
+    await c.deleteOne({ memberUid });
+  } else {
+    await c.updateOne(
+      { memberUid },
+      { $set: { points: clean, updatedBy: actor.uid, updatedAt: new Date() }, $setOnInsert: { memberUid } },
+      { upsert: true },
+    );
+  }
+
+  await audit(actor, {
+    action: "meal_points.member_profile",
+    targetType: "member_point_profile",
+    targetId: memberUid,
+    subjectUid: memberUid,
+    before: before?.points ?? null,
+    after: Object.keys(clean).length ? clean : null,
+  });
+  await evaluateLowBalances([memberUid]);
+}
+
+export async function setMemberDailyPoints(actor: Actor, memberUid: string, date: string, points: Partial<MealPoints> | null) {
+  const user = await (await col<UserDoc>("users")).findOne({ uid: memberUid });
+  if (!user) throw new ApiError(404, "NOT_FOUND", "Member not found");
+  const month = date.slice(0, 7);
+  await assertMonthNotPurged(month);
+  if (await isFinalized(month)) throw new ApiError(409, "MONTH_FINALIZED", "Month is finalized. Reopen it first.");
+
+  const c = await col<MemberDailyPointDoc>("member_daily_points");
+  const before = await c.findOne({ memberUid, date });
+  const clean = points
+    ? (Object.fromEntries(Object.entries(points).filter(([, v]) => typeof v === "number")) as Partial<MealPoints>)
+    : {};
+
+  if (Object.keys(clean).length === 0) {
+    await c.deleteOne({ memberUid, date });
+  } else {
+    await c.updateOne(
+      { memberUid, date },
+      { $set: { points: clean, updatedBy: actor.uid, updatedAt: new Date() }, $setOnInsert: { memberUid, date } },
+      { upsert: true },
+    );
+  }
+
+  await audit(actor, {
+    action: "meal_points.member_daily",
+    targetType: "member_daily_point",
+    targetId: `${memberUid}|${date}`,
+    subjectUid: memberUid,
+    before: before?.points ?? null,
+    after: Object.keys(clean).length ? { date, points: clean } : null,
+  });
+  await evaluateLowBalances([memberUid]);
 }
 
 /* ------------------------------ rates ------------------------------ */

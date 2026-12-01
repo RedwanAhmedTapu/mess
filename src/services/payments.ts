@@ -5,6 +5,7 @@ import { audit, type Actor } from "@/services/audit";
 import { notify, flushEmails } from "@/services/notifications";
 import { evaluateLowBalances } from "@/services/accounting";
 import { formatBdt } from "@/lib/domain/money";
+import { lastNMonths } from "@/lib/domain/pool";
 import { isStaff } from "@/lib/permissions";
 import { assertMonthNotPurged } from "@/lib/purge-guard";
 import type { LedgerBucket, LedgerDoc, PaymentDoc, UserDoc } from "@/models/types";
@@ -172,4 +173,58 @@ export async function listPayments(actor: Actor, f: ListFilter) {
   const users = await (await col<UserDoc>("users")).find({ uid: { $in: uids } }, { projection: { uid: 1, name: 1 } }).toArray();
   const names = Object.fromEntries(users.map((u) => [u.uid, u.name]));
   return { items: items.map((i) => ({ ...i, memberName: names[i.memberUid] })), other: other.map((o) => ({ ...o, memberName: names[o.memberUid] })), total, totalDepositedPoisha: totals[0]?.sum ?? 0 };
+}
+
+/**
+ * Staff "Monthly summary" matrix: members x last 12 months deposit totals using ONE $group aggregation.
+ */
+export async function monthlyDepositMatrix(endingMonth: string, count = 12) {
+  const months = lastNMonths(endingMonth, count);
+  const start = `${months[0]}-01`;
+  const end = `${months[months.length - 1]}-31`;
+
+  const [users, agg] = await Promise.all([
+    (await col<UserDoc>("users")).find({}, { projection: { uid: 1, name: 1, status: 1 } }).sort({ name: 1 }).limit(500).toArray(),
+    (await col<PaymentDoc>("member_payments"))
+      .aggregate<{ _id: { uid: string; month: string }; sum: number; count: number }>([
+        { $match: { reversed: false, paymentDate: { $gte: start, $lte: end } } },
+        {
+          $group: {
+            _id: { uid: "$memberUid", month: { $substrBytes: ["$paymentDate", 0, 7] } },
+            sum: { $sum: "$amountPoisha" },
+            count: { $sum: 1 },
+          },
+        },
+      ])
+      .toArray(),
+  ]);
+
+  const cellMap = new Map<string, { sum: number; count: number }>();
+  for (const row of agg) {
+    cellMap.set(`${row._id.uid}|${row._id.month}`, { sum: row.sum, count: row.count });
+  }
+
+  const rows = users.map((u) => {
+    const byMonth: Record<string, { totalPoisha: number; count: number }> = {};
+    let totalPoisha = 0;
+    for (const m of months) {
+      const cell = cellMap.get(`${u.uid}|${m}`);
+      const amt = cell?.sum ?? 0;
+      byMonth[m] = { totalPoisha: amt, count: cell?.count ?? 0 };
+      totalPoisha += amt;
+    }
+    return { uid: u.uid, name: u.name, status: u.status, byMonth, totalPoisha };
+  });
+
+  const columnTotals: Record<string, number> = {};
+  for (const m of months) {
+    columnTotals[m] = rows.reduce((s, r) => s + r.byMonth[m].totalPoisha, 0);
+  }
+
+  return {
+    months,
+    rows,
+    columnTotals,
+    grandTotalPoisha: rows.reduce((s, r) => s + r.totalPoisha, 0),
+  };
 }

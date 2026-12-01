@@ -1,7 +1,14 @@
 import { col } from "@/lib/mongodb";
 import { getMealSheet } from "@/services/meals";
-import { buildPoolSeries, calcSuggestedRate, lastNMonths, poolCarryOver, poolRemaining, type PoolMonthPoint } from "@/lib/domain/pool";
-import type { BazarListDoc, FundTxDoc, PaymentDoc, PurgedMonthDoc, UserDoc } from "@/models/types";
+import {
+  buildPoolSeries,
+  calcSuggestedRate,
+  lastNMonths,
+  poolCarryOver,
+  poolRemaining,
+  type PoolMonthPoint,
+} from "@/lib/domain/pool";
+import type { BazarEntryDoc, FundTxDoc, PaymentDoc, PurgedMonthDoc, UserDoc } from "@/models/types";
 
 export interface PoolDepositRow {
   _id: string;
@@ -46,7 +53,7 @@ export interface MealPoolSummary {
 
 /**
  * Derived Meal Pool summary for `month` (YYYY-MM).
- * IN: non-reversed member_payments. OUT: approved bazar_lists totals.
+ * IN: non-reversed member_payments. OUT: approved bazar_entries totals.
  * Uses the latest purged month's closing poolRemainingPoisha as the carry-over base so purged months
  * are never recomputed from deleted rows.
  */
@@ -58,7 +65,7 @@ export async function mealPoolSummary(month: string): Promise<MealPoolSummary> {
 
   const [paymentsCol, bazarCol, usersCol, fundCol, purgedCol] = await Promise.all([
     col<PaymentDoc>("member_payments"),
-    col<BazarListDoc>("bazar_lists"),
+    col<BazarEntryDoc>("bazar_entries"),
     col<UserDoc>("users"),
     col<FundTxDoc>("fund_transactions"),
     col<PurgedMonthDoc>("purged_months"),
@@ -68,8 +75,6 @@ export async function mealPoolSummary(month: string): Promise<MealPoolSummary> {
   const purgedMap = new Map(purgedDocs.map((p) => [p.month, p]));
   const currentPurged = purgedMap.get(month);
 
-  // Latest purged month strictly before seriesStart anchors initialCarryOver;
-  // any purged month inside seriesMonths supplies its own closing snapshot directly.
   const anchorBeforeSeries = purgedDocs.find((p) => p.month < seriesMonths[0]);
   const unpurgedCutoffDate = anchorBeforeSeries ? `${anchorBeforeSeries.month}-31` : "";
   const latestPurgedAny = purgedDocs[0];
@@ -91,7 +96,7 @@ export async function mealPoolSummary(month: string): Promise<MealPoolSummary> {
         {
           $match: {
             status: "approved",
-            shoppingDate: anchorBeforeSeries ? { $gt: unpurgedCutoffDate, $lt: seriesStart } : { $lt: seriesStart },
+            date: anchorBeforeSeries ? { $gt: unpurgedCutoffDate, $lt: seriesStart } : { $lt: seriesStart },
           },
         },
         { $group: { _id: null, sum: { $sum: { $ifNull: ["$totalPoisha", 0] } } } },
@@ -113,10 +118,10 @@ export async function mealPoolSummary(month: string): Promise<MealPoolSummary> {
         {
           $match: {
             status: "approved",
-            shoppingDate: { $gte: seriesStart, $lte: monthEnd },
+            date: { $gte: seriesStart, $lte: monthEnd },
           },
         },
-        { $group: { _id: { $substrBytes: ["$shoppingDate", 0, 7] }, sum: { $sum: { $ifNull: ["$totalPoisha", 0] } } } },
+        { $group: { _id: { $substrBytes: ["$date", 0, 7] }, sum: { $sum: { $ifNull: ["$totalPoisha", 0] } } } },
       ])
       .toArray(),
     currentPurged
@@ -129,8 +134,8 @@ export async function mealPoolSummary(month: string): Promise<MealPoolSummary> {
     currentPurged
       ? Promise.resolve([])
       : bazarCol
-          .find({ status: "approved", shoppingDate: { $gte: monthStart, $lte: monthEnd } })
-          .sort({ shoppingDate: -1, approvedAt: -1 })
+          .find({ status: "approved", date: { $gte: monthStart, $lte: monthEnd } })
+          .sort({ date: -1, approvedAt: -1 })
           .limit(500)
           .toArray(),
     currentPurged ? Promise.resolve([]) : usersCol.find({}, { projection: { uid: 1, name: 1 } }).limit(500).toArray(),
@@ -154,7 +159,6 @@ export async function mealPoolSummary(month: string): Promise<MealPoolSummary> {
   const depMap = new Map(seriesDepAgg.map((r) => [r._id, r.sum]));
   const bazMap = new Map(seriesBazAgg.map((r) => [r._id, r.sum]));
 
-  // Build cumulative series, resetting running anchor cleanly whenever a purged month appears in the window
   const rawSeries = buildPoolSeries(seriesMonths, initialCarryOver, depMap, bazMap);
   const series: PoolMonthPoint[] = [];
   let running = initialCarryOver;
@@ -170,7 +174,6 @@ export async function mealPoolSummary(month: string): Promise<MealPoolSummary> {
         remainingPoisha: p.poolRemainingPoisha,
       });
     } else if (latestPurgedAny && m < latestPurgedAny.month) {
-      // Unpurged month older than the latest purged month (out-of-order purge): keep raw series estimate for chart
       series.push(rawSeries[i]);
       running = rawSeries[i].remainingPoisha;
     } else {
@@ -232,10 +235,10 @@ export async function mealPoolSummary(month: string): Promise<MealPoolSummary> {
     })),
     approvedBazars: monthBazars.map((b) => ({
       _id: String(b._id),
-      shoppingDate: b.shoppingDate,
+      shoppingDate: b.date,
       totalPoisha: b.totalPoisha ?? 0,
-      itemCount: b.items.length,
-      assigneeNames: b.assigneeUids.map((u) => names.get(u) ?? "Unknown"),
+      itemCount: b.items?.length ?? 0,
+      assigneeNames: [names.get(b.buyerUid) ?? "Unknown"],
     })),
     legacyBazarHistory: legacyRows.map((r) => ({
       _id: String(r._id),

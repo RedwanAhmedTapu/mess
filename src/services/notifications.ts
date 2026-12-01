@@ -8,9 +8,10 @@ export type NotifyType =
   | "payment"
   | "low_balance"
   | "negative_balance"
-  | "bazar_assigned"
   | "bazar_submitted"
   | "bazar_approved"
+  | "bazar_rejected"
+  | "bazar_voided"
   | "meal_override"
   | "meal_request"
   | "manager_changed"
@@ -20,9 +21,10 @@ const PREF_FOR: Record<NotifyType, keyof NotificationPrefs> = {
   payment: "payment",
   low_balance: "lowBalance",
   negative_balance: "lowBalance",
-  bazar_assigned: "bazar",
   bazar_submitted: "bazar",
   bazar_approved: "bazar",
+  bazar_rejected: "bazar",
+  bazar_voided: "bazar",
   meal_override: "mealOverride",
   meal_request: "mealOverride",
   manager_changed: "email",

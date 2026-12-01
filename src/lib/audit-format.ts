@@ -272,6 +272,24 @@ function getActionMeta(entry: AuditEntry, subjectName: string | undefined, lang:
       return { category: "meal", tone: "orange", title: tr("Updated monthly meal points", "মাসিক মিল পয়েন্ট আপডেট করেছেন") };
     case "meal_points.daily":
       return { category: "meal", tone: "orange", title: tr("Updated daily meal points", "দৈনিক মিল পয়েন্ট আপডেট করেছেন") };
+    case "meal_points.member_profile":
+      return { category: "meal", tone: "orange", title: tr(`Updated default points for ${who}`, `${who}-এর ডিফল্ট মিল পয়েন্ট আপডেট করেছেন`) };
+    case "meal_points.member_daily":
+      return { category: "meal", tone: "orange", title: tr(`Updated daily points for ${who}`, `${who}-এর দৈনিক মিল পয়েন্ট আপডেট করেছেন`) };
+    case "meal.standing_self":
+      return { category: "meal", tone: "orange", title: tr("Set standing meal status", "চলমান মিলের অবস্থা নির্ধারণ করেছেন") };
+    case "meal.standing_manager":
+      return { category: "meal", tone: "orange", title: tr(`Set standing meal status for ${who}`, `${who}-এর চলমান মিলের অবস্থা নির্ধারণ করেছেন`) };
+    case "guest.self_change":
+      return { category: "meal", tone: "blue", title: tr("Updated own guest meals", "নিজের গেস্ট মিল আপডেট করেছেন") };
+    case "guest.manager_change":
+      return { category: "meal", tone: "blue", title: tr(`Updated guest meals for ${who}`, `${who}-এর গেস্ট মিল আপডেট করেছেন`) };
+    case "guest.request_create":
+      return { category: "meal", tone: "yellow", title: tr("Requested guest meals", "গেস্ট মিলের অনুরোধ করেছেন") };
+    case "guest.request_approve":
+      return { category: "meal", tone: "green", title: tr(`Approved guest request for ${who}`, `${who}-এর গেস্ট মিল অনুরোধ অনুমোদন করেছেন`) };
+    case "guest.request_reject":
+      return { category: "meal", tone: "red", title: tr(`Rejected guest request for ${who}`, `${who}-এর গেস্ট মিল অনুরোধ বাতিল করেছেন`) };
     case "meal_rate.set":
       return { category: "meal", tone: "blue", title: tr("Updated monthly meal rate", "মাসিক মিল রেট আপডেট করেছেন") };
     case "meal_rate.date_set":
@@ -318,6 +336,20 @@ function getActionMeta(entry: AuditEntry, subjectName: string | undefined, lang:
       return { category: "bazar", tone: "blue", title: tr("Submitted bazar purchases", "বাজারের ক্রয় হিসাব জমা দিয়েছেন") };
     case "bazar.approve":
       return { category: "bazar", tone: "green", title: tr("Approved bazar list", "বাজার অনুমোদন করেছেন") };
+    case "bazar.entry_create":
+      return { category: "bazar", tone: "orange", title: tr(`Submitted bazar entry for ${who}`, `${who}-এর বাজার এন্ট্রি জমা দিয়েছেন`) };
+    case "bazar.entry_update":
+      return { category: "bazar", tone: "blue", title: tr("Updated bazar entry", "বাজার এন্ট্রি আপডেট করেছেন") };
+    case "bazar.entry_delete":
+      return { category: "bazar", tone: "red", title: tr("Deleted pending bazar entry", "অপেক্ষমাণ বাজার এন্ট্রি মুছে ফেলেছেন") };
+    case "bazar.entry_approve":
+      return { category: "bazar", tone: "green", title: tr(`Approved bazar entry for ${who}`, `${who}-এর বাজার এন্ট্রি অনুমোদন করেছেন`) };
+    case "bazar.entry_reject":
+      return { category: "bazar", tone: "red", title: tr(`Rejected bazar entry for ${who}`, `${who}-এর বাজার এন্ট্রি বাতিল করেছেন`) };
+    case "bazar.entry_void":
+      return { category: "bazar", tone: "red", title: tr(`Voided bazar entry for ${who}`, `${who}-এর বাজার এন্ট্রি ভয়েড করেছেন`) };
+    case "report.statement_export":
+      return { category: "month", tone: "blue", title: tr("Exported monthly statement (Excel)", "মাসিক বিবরণী (এক্সেল) ডাউনলোড করেছেন") };
 
     case "month.finalize":
       return { category: "month", tone: "green", title: tr("Finalized monthly meal sheet", "মাসিক মিল শিট চূড়ান্ত করেছেন") };
@@ -339,7 +371,7 @@ function getActionMeta(entry: AuditEntry, subjectName: string | undefined, lang:
       return { category: "settings", tone: "gray", title: tr("Updated mess settings", "মেসের সেটিংস আপডেট করেছেন") };
 
     default: {
-      const cat: AuditCategory = a.startsWith("meal")
+      const cat: AuditCategory = a.startsWith("meal") || a.startsWith("guest")
         ? "meal"
         : a.startsWith("ledger")
           ? "payment"
@@ -347,7 +379,7 @@ function getActionMeta(entry: AuditEntry, subjectName: string | undefined, lang:
             ? "fund"
             : a.startsWith("bazar")
               ? "bazar"
-              : a.startsWith("month")
+              : a.startsWith("month") || a.startsWith("report")
                 ? "month"
                 : a.startsWith("member") || a.startsWith("manager")
                   ? "member"

@@ -1,7 +1,7 @@
 import { col } from "@/lib/mongodb";
 import { env } from "@/lib/env";
 import { DEFAULT_POINTS } from "@/lib/domain/points";
-import { DEFAULT_CUTOFF } from "@/lib/domain/cutoff";
+import { DEFAULT_CUTOFF, DEFAULT_NEXT_MONTH_PLANNING_TIME } from "@/lib/domain/cutoff";
 import type { SettingsDoc } from "@/models/types";
 
 function defaults(): SettingsDoc {
@@ -17,6 +17,8 @@ function defaults(): SettingsDoc {
     defaultMeal: { breakfast: true, lunch: true, dinner: true },
     points: DEFAULT_POINTS,
     cutoff: DEFAULT_CUTOFF,
+    nextMonthPlanningTime: DEFAULT_NEXT_MONTH_PLANNING_TIME,
+    bazarBuyerCredit: false,
     lowBalanceThresholdPoisha: 50000,
     notifications: { email: true, payment: true, bazar: true, mealOverride: true, lowBalance: true },
     managerUid: null,

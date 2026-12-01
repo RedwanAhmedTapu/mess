@@ -1,11 +1,28 @@
 import { col } from "@/lib/mongodb";
 import { getSettings } from "@/services/settings";
 import { daysOfMonth, todayInTz } from "@/lib/domain/cutoff";
-import { dayPoints, resolvePoints, MEALS, type MealFlags, type MealPoints } from "@/lib/domain/points";
+import {
+  dayPoints,
+  resolveGuestPoints,
+  resolvePoints,
+  MEALS,
+  type Meal,
+  type MealFlags,
+  type MealPoints,
+} from "@/lib/domain/points";
+import {
+  resolveMemberDayStatus,
+  type SessionOrigin,
+  type StandingMealDefault,
+} from "@/lib/domain/mealStatus";
 import { calcMonthlyCharge } from "@/lib/domain/charge";
 import type {
   DailyMealSettingDoc,
+  GuestMealDoc,
   MealEntryDoc,
+  MemberDailyPointDoc,
+  MemberMealDefaultDoc,
+  MemberPointProfileDoc,
   MonthlyMealSettingDoc,
   MonthlyReportDoc,
   RateDoc,
@@ -21,6 +38,7 @@ export interface MonthContext {
   monthlyPoints: Partial<MealPoints> | null;
   dailyPoints: Map<string, Partial<MealPoints>>;
   pointsByDate: Map<string, MealPoints>;
+  guestPointsByDate: Map<string, MealPoints>;
   monthRate: number | null;
   dateRates: Map<string, number>;
   finalized: boolean;
@@ -29,6 +47,14 @@ export interface MonthContext {
 export interface RateOverride {
   ratePoisha: number;
   date?: string;
+}
+
+export interface MealCalcInputs {
+  entries: Map<string, Map<string, MealEntryDoc>>;
+  standingDefaults: Map<string, StandingMealDefault[]>;
+  pointProfiles: Map<string, Partial<MealPoints>>;
+  memberDailyPoints: Map<string, Map<string, Partial<MealPoints>>>;
+  guestMeals: Map<string, Map<string, Record<Meal, number>>>; // uid -> date -> counts
 }
 
 export async function loadMonthContext(month: string, settingsIn?: SettingsDoc, override?: RateOverride): Promise<MonthContext> {
@@ -42,7 +68,11 @@ export async function loadMonthContext(month: string, settingsIn?: SettingsDoc, 
   ]);
   const dailyPoints = new Map(daily.map((d) => [d.date, d.points]));
   const pointsByDate = new Map<string, MealPoints>();
-  for (const d of days) pointsByDate.set(d, resolvePoints(settings.points, monthly?.points, dailyPoints.get(d)));
+  const guestPointsByDate = new Map<string, MealPoints>();
+  for (const d of days) {
+    pointsByDate.set(d, resolvePoints(settings.points, monthly?.points, dailyPoints.get(d)));
+    guestPointsByDate.set(d, resolveGuestPoints(settings.points, monthly?.points, dailyPoints.get(d), settings.guestPoints));
+  }
   let monthRate: number | null = null;
   const dateRates = new Map<string, number>();
   for (const r of rates) {
@@ -53,61 +83,172 @@ export async function loadMonthContext(month: string, settingsIn?: SettingsDoc, 
     if (override.date) dateRates.set(override.date, override.ratePoisha);
     else monthRate = override.ratePoisha;
   }
-  return { month, days, settings, monthlyPoints: monthly?.points ?? null, dailyPoints, pointsByDate, monthRate, dateRates, finalized: !!report };
+  return {
+    month,
+    days,
+    settings,
+    monthlyPoints: monthly?.points ?? null,
+    dailyPoints,
+    pointsByDate,
+    guestPointsByDate,
+    monthRate,
+    dateRates,
+    finalized: !!report,
+  };
 }
 
-export async function loadEntries(month: string, uids?: string[]): Promise<Map<string, Map<string, MealEntryDoc>>> {
+/**
+ * Loads all monthly inputs in bulk (no N+1):
+ * explicit meal_entries, standing member_meal_defaults, per-member point profiles & daily overrides, and guest_meals.
+ */
+export async function loadMealCalcInputs(month: string, uids?: string[]): Promise<MealCalcInputs> {
   const days = daysOfMonth(month);
-  const c = await col<MealEntryDoc>("meal_entries");
-  const rows = await c
-    .find({ date: { $gte: days[0], $lte: days[days.length - 1] }, ...(uids ? { memberUid: { $in: uids } } : {}) })
-    .toArray();
-  const out = new Map<string, Map<string, MealEntryDoc>>();
-  for (const r of rows) {
-    let m = out.get(r.memberUid);
-    if (!m) out.set(r.memberUid, (m = new Map()));
+  const start = days[0];
+  const end = days[days.length - 1];
+  const uidFilter = uids ? { memberUid: { $in: uids } } : {};
+  const hostFilter = uids ? { hostUid: { $in: uids } } : {};
+
+  const [entryRows, standingRows, profileRows, memberDailyRows, guestRows] = await Promise.all([
+    (await col<MealEntryDoc>("meal_entries")).find({ date: { $gte: start, $lte: end }, ...uidFilter }).toArray(),
+    (await col<MemberMealDefaultDoc>("member_meal_defaults"))
+      .find({ effectiveFrom: { $lte: end }, ...uidFilter })
+      .sort({ effectiveFrom: 1, setAt: 1 })
+      .toArray(),
+    (await col<MemberPointProfileDoc>("member_point_profiles")).find(uidFilter).toArray(),
+    (await col<MemberDailyPointDoc>("member_daily_points")).find({ date: { $gte: start, $lte: end }, ...uidFilter }).toArray(),
+    (await col<GuestMealDoc>("guest_meals")).find({ date: { $gte: start, $lte: end }, ...hostFilter }).toArray(),
+  ]);
+
+  const entries = new Map<string, Map<string, MealEntryDoc>>();
+  for (const r of entryRows) {
+    let m = entries.get(r.memberUid);
+    if (!m) entries.set(r.memberUid, (m = new Map()));
     m.set(r.date, r);
   }
-  return out;
-}
 
-export function effectiveFlags(entry: MealEntryDoc | undefined, def: MealFlags): MealFlags {
-  return entry ? { breakfast: entry.breakfast, lunch: entry.lunch, dinner: entry.dinner } : { ...def };
+  const standingDefaults = new Map<string, StandingMealDefault[]>();
+  for (const s of standingRows) {
+    let list = standingDefaults.get(s.memberUid);
+    if (!list) standingDefaults.set(s.memberUid, (list = []));
+    list.push({ effectiveFrom: s.effectiveFrom, flags: s.flags, setAt: s.setAt });
+  }
+
+  const pointProfiles = new Map<string, Partial<MealPoints>>(profileRows.map((p) => [p.memberUid, p.points]));
+
+  const memberDailyPoints = new Map<string, Map<string, Partial<MealPoints>>>();
+  for (const md of memberDailyRows) {
+    let m = memberDailyPoints.get(md.memberUid);
+    if (!m) memberDailyPoints.set(md.memberUid, (m = new Map()));
+    m.set(md.date, md.points);
+  }
+
+  const guestMeals = new Map<string, Map<string, Record<Meal, number>>>();
+  for (const g of guestRows) {
+    let byDate = guestMeals.get(g.hostUid);
+    if (!byDate) guestMeals.set(g.hostUid, (byDate = new Map()));
+    let counts = byDate.get(g.date);
+    if (!counts) byDate.set(g.date, (counts = { breakfast: 0, lunch: 0, dinner: 0 }));
+    counts[g.meal] = g.count;
+  }
+
+  return { entries, standingDefaults, pointProfiles, memberDailyPoints, guestMeals };
 }
 
 export interface DayRow {
   date: string;
   flags: MealFlags;
+  sources: Record<Meal, SessionOrigin>;
   points: MealPoints;
+  guestCounts: Record<Meal, number>;
+  guestPoints: MealPoints;
+  ownPointsH: number;
+  guestPointsH: number;
   pointsH: number;
   ratePoisha: number | null;
 }
 
 export interface MemberMonth {
   rows: DayRow[];
+  ownPointsH: number;
+  guestPointsH: number;
   pointsH: number;
   chargePoisha: number;
-  mealTotals: Record<(typeof MEALS)[number], number>;
+  mealTotals: Record<Meal, number>;
+  guestTotals: Record<Meal, number>;
+  customPointsUsed: boolean;
+}
+
+export function resolveMemberDay(ctx: MonthContext, inputs: MealCalcInputs, uid: string, date: string): DayRow {
+  const status = resolveMemberDayStatus(
+    date,
+    inputs.entries.get(uid)?.get(date),
+    inputs.standingDefaults.get(uid) ?? [],
+    ctx.settings.defaultMeal,
+  );
+  const points = resolvePoints(
+    ctx.settings.points,
+    ctx.monthlyPoints,
+    ctx.dailyPoints.get(date),
+    inputs.pointProfiles.get(uid),
+    inputs.memberDailyPoints.get(uid)?.get(date),
+  );
+  const guestCounts = inputs.guestMeals.get(uid)?.get(date) ?? { breakfast: 0, lunch: 0, dinner: 0 };
+  const guestPoints = ctx.guestPointsByDate.get(date)!;
+  const ownPointsH = dayPoints(status.flags, points);
+  let guestPointsH = 0;
+  for (const m of MEALS) guestPointsH += guestCounts[m] * guestPoints[m];
+
+  return {
+    date,
+    flags: status.flags,
+    sources: status.sources,
+    points,
+    guestCounts: { ...guestCounts },
+    guestPoints,
+    ownPointsH,
+    guestPointsH,
+    pointsH: ownPointsH + guestPointsH,
+    ratePoisha: ctx.dateRates.get(date) ?? ctx.monthRate,
+  };
 }
 
 /** joinDate/upTo are inclusive YYYY-MM-DD bounds; days outside are ignored. */
-export function memberMonth(ctx: MonthContext, entries: Map<string, MealEntryDoc> | undefined, bounds: { from?: string; upTo?: string } = {}): MemberMonth {
+export function memberMonth(
+  ctx: MonthContext,
+  inputs: MealCalcInputs,
+  uid: string,
+  bounds: { from?: string; upTo?: string } = {},
+): MemberMonth {
   const rows: DayRow[] = [];
-  const mealTotals = { breakfast: 0, lunch: 0, dinner: 0 };
+  const mealTotals: Record<Meal, number> = { breakfast: 0, lunch: 0, dinner: 0 };
+  const guestTotals: Record<Meal, number> = { breakfast: 0, lunch: 0, dinner: 0 };
+
   for (const date of ctx.days) {
     if (bounds.from && date < bounds.from) continue;
     if (bounds.upTo && date > bounds.upTo) continue;
-    const flags = effectiveFlags(entries?.get(date), ctx.settings.defaultMeal);
-    const points = ctx.pointsByDate.get(date)!;
-    const pointsH = dayPoints(flags, points);
-    for (const m of MEALS) if (flags[m]) mealTotals[m] += 1;
-    rows.push({ date, flags, points, pointsH, ratePoisha: ctx.dateRates.get(date) ?? ctx.monthRate });
+    const row = resolveMemberDay(ctx, inputs, uid, date);
+    for (const m of MEALS) {
+      if (row.flags[m]) mealTotals[m] += 1;
+      guestTotals[m] += row.guestCounts[m];
+    }
+    rows.push(row);
   }
+
+  const ownPointsH = rows.reduce((s, r) => s + r.ownPointsH, 0);
+  const guestPointsH = rows.reduce((s, r) => s + r.guestPointsH, 0);
+  const pointsH = ownPointsH + guestPointsH;
+  const hasProfile = Object.keys(inputs.pointProfiles.get(uid) ?? {}).length > 0;
+  const hasDaily = (inputs.memberDailyPoints.get(uid)?.size ?? 0) > 0;
+
   return {
     rows,
-    pointsH: rows.reduce((s, r) => s + r.pointsH, 0),
+    ownPointsH,
+    guestPointsH,
+    pointsH,
     chargePoisha: calcMonthlyCharge(rows.map((r) => ({ pointsH: r.pointsH, ratePoisha: r.ratePoisha }))),
     mealTotals,
+    guestTotals,
+    customPointsUsed: hasProfile || hasDaily,
   };
 }
 

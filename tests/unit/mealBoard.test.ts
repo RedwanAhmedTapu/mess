@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildMealBoard } from "@/lib/domain/mealBoard";
-import { effectiveFlags } from "@/services/mealCalc";
+import { resolveMemberDayStatus } from "@/lib/domain/mealStatus";
 
 type Doc = Record<string, unknown>;
 const dbStore = new Map<string, Doc[]>();
@@ -71,9 +71,10 @@ vi.mock("@/lib/mongodb", () => ({
 
 vi.mock("@/services/settings", () => ({
   getSettings: async () => ({
-    _id: "default",
+    _id: "main",
     timezone: "Asia/Dhaka",
     cutoff: { openDaysBefore: 1, openTime: "21:00", closeTime: "06:00" },
+    nextMonthPlanningTime: "20:30",
     points: { breakfast: 50, lunch: 100, dinner: 100 },
     defaultMeal: { breakfast: true, lunch: true, dinner: true },
     language: "en",
@@ -83,14 +84,9 @@ vi.mock("@/services/settings", () => ({
 import { getMealBoard } from "@/services/mealBoard";
 
 describe("Daily Meal Board domain logic (buildMealBoard)", () => {
-  it("handles default ON, explicit OFF, mid-month join date exclusion, counts, ON-before-OFF lists, and per-date points overrides", () => {
-    const entries = new Map<string, Map<string, { breakfast: boolean; lunch: boolean; dinner: boolean }>>([
-      [
-        "u1",
-        new Map([
-          ["2026-11-01", { breakfast: false, lunch: true, dinner: false }],
-        ]),
-      ],
+  it("handles default ON, explicit OFF, standing defaults, custom points, mid-month join dates, and guest breakdown", () => {
+    const entries = new Map<string, Map<string, { breakfast?: boolean; lunch?: boolean; dinner?: boolean }>>([
+      ["u1", new Map([["2026-11-01", { breakfast: false, lunch: true, dinner: false }]])],
     ]);
     const def = { breakfast: true, lunch: true, dinner: true };
 
@@ -101,35 +97,43 @@ describe("Daily Meal Board domain logic (buildMealBoard)", () => {
         { date: "2026-11-05", status: "open", points: { breakfast: 75, lunch: 150, dinner: 125 } },
       ],
       members: [
-        { uid: "u1", name: "Alice", joinDate: "2026-10-01" },
+        { uid: "u1", name: "Alice", joinDate: "2026-10-01", customPoints: true },
         { uid: "u2", name: "Bob", joinDate: "2026-11-05" },
       ],
-      resolveFlags: (uid, date) => effectiveFlags(entries.get(uid)?.get(date) as never, def),
+      resolveFlags: (uid, date) => resolveMemberDayStatus(date, entries.get(uid)?.get(date), [], def).flags,
+      resolveMemberPoints: (uid, date) =>
+        uid === "u1"
+          ? { breakfast: 50, lunch: 50, dinner: 50 } // rice-only custom points
+          : date === "2026-11-05"
+            ? { breakfast: 75, lunch: 150, dinner: 125 }
+            : { breakfast: 50, lunch: 100, dinner: 100 },
+      guestsForDay: (date) =>
+        date === "2026-11-05"
+          ? {
+              breakfast: [],
+              lunch: [
+                { hostUid: "u1", hostName: "Alice", count: 2, pointsH: 300 },
+                { hostUid: "u2", hostName: "Bob", count: 1, pointsH: 150 },
+              ],
+              dinner: [],
+            }
+          : { breakfast: [], lunch: [], dinner: [] },
     });
 
     const day1 = board.days[0];
-    expect(day1.date).toBe("2026-11-01");
-    expect(day1.meals.breakfast.on).toEqual([]);
-    expect(day1.meals.breakfast.off).toEqual([{ uid: "u1", name: "Alice" }]);
-    expect(day1.meals.lunch.on).toEqual([{ uid: "u1", name: "Alice" }]);
-    expect(day1.meals.lunch.off).toEqual([]);
-    expect(day1.meals.dinner.on).toEqual([]);
-    expect(day1.meals.dinner.off).toEqual([{ uid: "u1", name: "Alice" }]);
+    expect(day1.meals.breakfast.off).toEqual([{ uid: "u1", name: "Alice", customPoints: true }]);
+    expect(day1.meals.lunch.on).toEqual([{ uid: "u1", name: "Alice", customPoints: true }]);
     expect(day1.totalMeals).toBe(1);
-    expect(day1.totalPointsH).toBe(100);
+    expect(day1.totalPointsH).toBe(50);
 
     const day5 = board.days[1];
-    expect(day5.meals.breakfast.on.map((m) => m.name)).toEqual(["Alice", "Bob"]);
-    expect(day5.meals.lunch.on.map((m) => m.name)).toEqual(["Alice", "Bob"]);
-    expect(day5.meals.dinner.on.map((m) => m.name)).toEqual(["Alice", "Bob"]);
-    expect(day5.totalMeals).toBe(6);
-    expect(day5.totalPointsH).toBe((75 + 150 + 125) * 2);
-
-    expect(Object.keys(day1.meals.breakfast)).toEqual(["on", "off"]);
-    expect(board.totals.breakfast).toBe(day1.meals.breakfast.on.length + day5.meals.breakfast.on.length);
-    expect(board.totals.lunch).toBe(day1.meals.lunch.on.length + day5.meals.lunch.on.length);
-    expect(board.totals.dinner).toBe(day1.meals.dinner.on.length + day5.meals.dinner.on.length);
-    expect(board.totals.pointsH).toBe(day1.totalPointsH + day5.totalPointsH);
+    // Alice: 50+50+50 = 150; Bob: 75+150+125 = 350; Guests: 300+150 = 450 => total 950
+    expect(day5.meals.lunch.guestCount).toBe(3);
+    expect(day5.meals.lunch.guests.map((g) => `${g.hostName} ${g.count}`)).toEqual(["Alice 2", "Bob 1"]);
+    expect(day5.totalGuestMeals).toBe(3);
+    expect(day5.totalMeals).toBe(9);
+    expect(day5.totalPointsH).toBe(950);
+    expect(board.totals.guestMeals).toBe(3);
   });
 });
 
@@ -137,14 +141,14 @@ describe("Daily Meal Board service (getMealBoard)", () => {
   beforeEach(() => {
     dbStore.clear();
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-11-10T06:00:00Z")); // 12:00 Asia/Dhaka on 2026-11-10
+    vi.setSystemTime(new Date("2026-11-30T14:45:00Z")); // 20:45 Asia/Dhaka on Nov 30 -> planningOpen = true for 2026-12
   });
 
   afterEach(() => {
     vi.useRealTimers();
   });
 
-  it("returns ONLY current date, ignores other dates, excludes future-join & suspended users, applies points override, and omits sensitive fields", async () => {
+  it("supports next month, standing defaults, custom points badge, guest hosts, and omits sensitive fields", async () => {
     getStore("users").push(
       {
         uid: "u1",
@@ -162,88 +166,58 @@ describe("Daily Meal Board service (getMealBoard)", () => {
         phone: "01700000002",
         balance: 3000,
         status: "active",
-        createdAt: new Date("2026-11-10T00:00:00Z"),
-      },
-      {
-        uid: "u_future",
-        name: "Future Joiner",
-        email: "future@example.com",
-        phone: "01700000009",
-        balance: 0,
-        status: "active",
-        createdAt: new Date("2026-11-15T00:00:00Z"),
+        createdAt: new Date("2026-10-01T00:00:00Z"),
       },
       {
         uid: "u3",
-        name: "Suspended User",
+        name: "Suspended",
         email: "susp@example.com",
-        phone: "01700000003",
-        balance: 0,
         status: "suspended",
         createdAt: new Date("2026-10-01T00:00:00Z"),
-      }
+      },
     );
 
-    // Other date entries must not affect today or be returned
-    getStore("meal_entries").push(
-      {
-        memberUid: "u1",
-        date: "2026-11-09",
-        breakfast: false,
-        lunch: false,
-        dinner: false,
-      },
-      {
-        memberUid: "u1",
-        date: "2026-11-10",
-        breakfast: false,
-        lunch: true,
-        dinner: true,
-      },
-      {
-        memberUid: "u2",
-        date: "2026-11-11",
-        breakfast: false,
-        lunch: false,
-        dinner: false,
-      }
-    );
-
-    getStore("daily_meal_settings").push({
-      date: "2026-11-10",
-      points: { breakfast: 100, lunch: 200, dinner: 200 },
+    // Rahim set Lunch OFF starting 2026-11-01 onward
+    getStore("member_meal_defaults").push({
+      memberUid: "u1",
+      effectiveFrom: "2026-11-01",
+      flags: { lunch: false },
+      setBy: "u1",
+      setAt: new Date("2026-11-01T00:00:00Z"),
     });
 
-    const board = await getMealBoard();
-    expect(board.purged).toBe(false);
-    expect(board.today).toBe("2026-11-10");
-    expect(board.days).toHaveLength(1);
+    // Rahim has a rice-only custom point profile for lunch/dinner
+    getStore("member_point_profiles").push({
+      memberUid: "u1",
+      points: { lunch: 50, dinner: 50 },
+    });
 
-    const d = board.days[0];
-    expect(d.date).toBe("2026-11-10");
-    // u1: B=OFF, L=ON, D=ON; u2: default all ON; u_future & u3 excluded
-    expect(d.meals.breakfast.on).toEqual([{ uid: "u2", name: "Karim" }]);
-    expect(d.meals.breakfast.off).toEqual([{ uid: "u1", name: "Rahim" }]);
-    expect(d.meals.lunch.on.map((m) => m.uid).sort()).toEqual(["u1", "u2"]);
-    expect(d.meals.dinner.on.map((m) => m.uid).sort()).toEqual(["u1", "u2"]);
-    expect(d.totalMeals).toBe(5);
-    // 100 (u2 B) + 200*2 (L) + 200*2 (D) = 900
-    expect(d.totalPointsH).toBe(900);
-    expect(board.totals).toEqual({ breakfast: 1, lunch: 2, dinner: 2, pointsH: 900 });
+    // Guests on 2026-12-01 lunch: Rahim 2, Karim 1
+    getStore("guest_meals").push(
+      { hostUid: "u1", date: "2026-12-01", meal: "lunch", count: 2 },
+      { hostUid: "u2", date: "2026-12-01", meal: "lunch", count: 1 },
+    );
+
+    const board = await getMealBoard("2026-12");
+    expect(board.month).toBe("2026-12");
+    expect(board.planningOpen).toBe(true);
+    expect(board.nextMonth).toBe("2026-12");
+    expect(board.days).toHaveLength(31);
+
+    const dec1 = board.days[0];
+    // Rahim lunch is OFF due to standing rule from Nov; Karim lunch is ON
+    expect(dec1.meals.lunch.off).toEqual([{ uid: "u1", name: "Rahim", customPoints: true }]);
+    expect(dec1.meals.lunch.on).toEqual([{ uid: "u2", name: "Karim" }]);
+    expect(dec1.meals.lunch.guestCount).toBe(3);
+    expect(dec1.meals.lunch.guests.map((g) => `${g.hostName} ${g.count}`)).toEqual(["Karim 1", "Rahim 2"]);
+
+    // Rahim points: B=50 + D=50 = 100; Karim: B=50 + L=100 + D=100 = 250; Guests: 3 * 100 = 300 -> 650
+    expect(dec1.totalPointsH).toBe(650);
 
     const serialized = JSON.stringify(board);
-    expect(serialized).not.toContain("Suspended User");
-    expect(serialized).not.toContain("Future Joiner");
-    expect(serialized).not.toContain("2026-11-09");
-    expect(serialized).not.toContain("2026-11-11");
+    expect(serialized).not.toContain("Suspended");
     expect(serialized).not.toContain("email");
     expect(serialized).not.toContain("phone");
     expect(serialized).not.toContain("balance");
-
-    for (const session of ["breakfast", "lunch", "dinner"] as const) {
-      for (const m of [...d.meals[session].on, ...d.meals[session].off]) {
-        expect(Object.keys(m).sort()).toEqual(["name", "uid"]);
-      }
-    }
   });
 });

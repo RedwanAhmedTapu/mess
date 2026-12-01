@@ -17,6 +17,7 @@ const dict = {
   members: { en: "Members", bn: "সদস্য" },
   reports: { en: "Reports", bn: "রিপোর্ট" },
   history: { en: "History", bn: "ইতিহাস" },
+  profile: { en: "Profile", bn: "প্রোফাইল" },
   settings: { en: "Settings", bn: "সেটিংস" },
   logout: { en: "Sign out", bn: "লগ আউট" },
   balance: { en: "Balance", bn: "ব্যালেন্স" },

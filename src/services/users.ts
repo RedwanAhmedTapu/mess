@@ -5,7 +5,7 @@ import { audit, type Actor } from "@/services/audit";
 import { getSettings } from "@/services/settings";
 import { notify, flushEmails } from "@/services/notifications";
 import { deriveRole } from "@/lib/auth";
-import type { ManagerHistoryDoc, SettingsDoc, UserDoc } from "@/models/types";
+import type { ManagerHistoryDoc, MemberDailyPointDoc, MemberPointProfileDoc, SettingsDoc, UserDoc } from "@/models/types";
 
 export async function upsertUser(input: { uid: string; email: string; name: string; photoURL?: string; phone?: string }) {
   const c = await col<UserDoc>("users");
@@ -23,15 +23,43 @@ export async function upsertUser(input: { uid: string; email: string; name: stri
 export async function listMembers(full: boolean) {
   const c = await col<UserDoc>("users");
   const settings = await getSettings();
-  const docs = await c.find({}).sort({ name: 1 }).limit(500).toArray();
+  const [docs, profiles, daily] = await Promise.all([
+    c.find({}).sort({ name: 1 }).limit(500).toArray(),
+    (await col<MemberPointProfileDoc>("member_point_profiles")).find({}, { projection: { memberUid: 1 } }).toArray(),
+    (await col<MemberDailyPointDoc>("member_daily_points")).find({}, { projection: { memberUid: 1 } }).limit(500).toArray(),
+  ]);
+  const customUids = new Set([...profiles.map((p) => p.memberUid), ...daily.map((d) => d.memberUid)]);
   return docs.map((u) => ({
     uid: u.uid,
     name: u.name,
     photoURL: u.photoURL,
     status: u.status,
     role: deriveRole(u.uid, u.email, settings.managerUid),
+    customPoints: customUids.has(u.uid),
     ...(full ? { email: u.email, phone: u.phone, createdAt: u.createdAt, lastLoginAt: u.lastLoginAt } : {}),
   }));
+}
+
+export async function getMemberProfile(uid: string, full: boolean) {
+  const c = await col<UserDoc>("users");
+  const settings = await getSettings();
+  const u = await c.findOne({ uid });
+  if (!u) throw new ApiError(404, "NOT_FOUND", "Member not found");
+  const [profile, dailyCount] = await Promise.all([
+    (await col<MemberPointProfileDoc>("member_point_profiles")).findOne({ memberUid: uid }),
+    (await col<MemberDailyPointDoc>("member_daily_points")).countDocuments({ memberUid: uid }),
+  ]);
+  return {
+    uid: u.uid,
+    name: u.name,
+    photoURL: u.photoURL,
+    status: u.status,
+    role: deriveRole(u.uid, u.email, settings.managerUid),
+    customPoints: (profile && Object.keys(profile.points).length > 0) || dailyCount > 0,
+    pointProfile: profile?.points ?? null,
+    createdAt: u.createdAt,
+    ...(full ? { email: u.email, phone: u.phone, lastLoginAt: u.lastLoginAt } : {}),
+  };
 }
 
 export async function updateMember(
